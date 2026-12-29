@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parseFunction } from '../utils/astParser'
 import { generateNodes } from '../utils/nodeGenerator'
+import { seeded, writeFunction } from '../utils/randomFunctions'
 import { firstView, layoutNodes, routeEdge, toReactFlow, viewWith } from './FlowCanvas'
 
 test('loops read top to bottom: only "repeat" edges point up', () => {
@@ -47,9 +48,10 @@ describe('paths', () => {
     'for (const a of b) { try { if (c) continue; if (d) break; e() } catch (f) { if (g) return h; i() } finally { j() } } k()',
   ]
 
-  /** What the canvas draws for a function body: a box per node, and per path the points along its line. */
-  function draw(body) {
-    const code = `async function f() { ${body} }`
+  const draw = (body) => drawCode(`async function f() { ${body} }`)
+
+  /** What the canvas draws for a function: a box per node, and per path the points along its line. */
+  function drawCode(code) {
     const nodes = generateNodes(parseFunction(code).ast, code)
     const { rfNodes, rfEdges } = toReactFlow(nodes)
     const boxes = rfNodes.map(({ id, position: { x, y } }) => ({ id, left: x, top: y, right: x + 220, bottom: y + 64 }))
@@ -88,12 +90,28 @@ describe('paths', () => {
   const inside = (p, box) => p.x > box.left + 1 && p.x < box.right - 1 && p.y > box.top + 1 && p.y < box.bottom - 1
   const overlap = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 
-  test('never run behind a node', () => {
-    for (const body of samples) {
-      const { boxes, paths } = draw(body)
-      const hidden = paths.filter((p) => p.points.some((point) => boxes.some((box) => inside(point, box))))
-      expect({ body, hidden: hidden.map((p) => p.name) }).toEqual({ body, hidden: [] })
+  /** Paths that run behind a node. */
+  const hidden = ({ boxes, paths }) => paths
+    .filter((p) => p.points.some((point) => boxes.some((box) => inside(point, box))))
+    .map((p) => p.name)
+
+  /** Pairs of paths that run along the same stretch although they neither leave from nor lead to the same node. */
+  function together({ paths }) {
+    const spots = new Map()
+    paths.forEach((path, i) => path.points.forEach((p) => {
+      const spot = `${Math.round(p.x / 5)} ${Math.round(p.y / 5)}`
+      spots.set(spot, (spots.get(spot) ?? new Set()).add(i))
+    }))
+    const shared = {}
+    for (const [i, j] of [...spots.values()].flatMap((at) => [...at].flatMap((i, k) => [...at].slice(k + 1).map((j) => [i, j])))) {
+      if (paths[i].from !== paths[j].from && paths[i].to !== paths[j].to) shared[`${i} ${j}`] = (shared[`${i} ${j}`] ?? 0) + 1
     }
+    // A crossing is shorter than four spots.
+    return Object.keys(shared).filter((pair) => shared[pair] > 4).map((pair) => pair.split(' ').map((i) => paths[i].name))
+  }
+
+  test('never run behind a node', () => {
+    for (const body of samples) expect({ body, hidden: hidden(draw(body)) }).toEqual({ body, hidden: [] })
   })
 
   test('go down from the bottom of a node to the top of the next', () => {
@@ -115,17 +133,15 @@ describe('paths', () => {
   })
 
   test('only share a stretch when they leave from or lead to the same node', () => {
-    for (const body of samples) {
-      const { paths } = draw(body)
-      const together = []
-      for (const [i, a] of paths.entries()) {
-        for (const b of paths.slice(i + 1)) {
-          if (a.from === b.from || a.to === b.to) continue
-          const near = a.points.filter((p) => b.points.some((q) => Math.hypot(p.x - q.x, p.y - q.y) < 5)).length
-          if (near * 4 > 16) together.push([a.name, b.name]) // a crossing is shorter than that
-        }
-      }
-      expect({ body, together }).toEqual({ body, together: [] })
+    for (const body of samples) expect({ body, together: together(draw(body)) }).toEqual({ body, together: [] })
+  })
+
+  test('keep to that in randomly written functions', () => {
+    const random = seeded(1)
+    for (let i = 0; i < 300; i++) {
+      const code = writeFunction(random).lines.join('\n')
+      const drawing = drawCode(code)
+      expect({ code, hidden: hidden(drawing), together: together(drawing) }).toEqual({ code, hidden: [], together: [] })
     }
   })
 
