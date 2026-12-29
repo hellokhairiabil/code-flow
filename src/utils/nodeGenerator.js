@@ -6,6 +6,8 @@
 
 let nodeCounter = 0
 let tryDepth = 0 // >0 while walking inside a try block
+let deadDepth = 0 // >0 while walking code that can never run
+let jumpTargets = [] // enclosing loops and labelled blocks, innermost last
 
 function nextId() {
   nodeCounter++
@@ -114,6 +116,8 @@ export function generateNodes(ast, rawCode) {
   // Walk the body as a control-flow graph: every block reports where it
   // starts and which paths are still open (and with which label) after it.
   tryDepth = 0
+  deadDepth = 0
+  jumpTargets = []
   const isBlockBody = funcNode.body.type === 'BlockStatement'
   const body = isBlockBody
     ? walkStatements(funcNode.body.body, rawCode, nodes)
@@ -162,6 +166,10 @@ function describe(node, nodes) {
       return node.hasValue ? 'Ends the function and hands a value back to the caller.' : 'Ends the function without a value.'
     case 'throw':
       return 'Stops this path by throwing an error up to the nearest catch, or to the caller.'
+    case 'break':
+      return `Jumps out early${out[0] ? ` and continues to ${to(out[0])}` : ''}, skipping whatever is left inside.`
+    case 'continue':
+      return `Skips the rest of this iteration${out[0] ? ` and goes back to ${to(out[0])}` : ''}.`
     case 'group':
       return 'Plain statements that run one after another with no branching.'
     default:
@@ -213,7 +221,7 @@ function makeNode(nodes, type, label, rawCode, start, end, codeEnd = end) {
  * Returns { entry, exits }:
  *   entry – id of the first node (null for an empty block)
  *   exits – open paths [{ id, label }] that continue to whatever comes next.
- *           Empty when every path ends in return/throw.
+ *           Empty when every path ends in return/throw/break/continue.
  * Consecutive simple statements are grouped into one "group" node.
  */
 function walkStatements(statements, rawCode, nodes) {
@@ -227,12 +235,12 @@ function walkStatements(statements, rawCode, nodes) {
     if (exits === null) {
       entry = block.entry
     } else if (exits.length === 0) {
-      // Every earlier path returned or threw: this code can never run.
+      // Every earlier path returned, threw or jumped away: this code can never run.
       if (!unreachableMarked) {
         getNode(nodes, block.entry).warnings.push({
           severity: 'warning',
           code: 'unreachable',
-          message: 'Unreachable code: every path before this returns or throws.',
+          message: 'Unreachable code: every path before this returns, throws or jumps away.',
         })
         unreachableMarked = true
       }
@@ -257,7 +265,11 @@ function walkStatements(statements, rawCode, nodes) {
   for (const stmt of statements) {
     if (isBranchingStatement(stmt)) {
       flushGroup()
-      append(processBranchingStatement(stmt, rawCode, nodes))
+      const dead = exits?.length === 0
+      if (dead) deadDepth++
+      const block = processBranchingStatement(stmt, rawCode, nodes)
+      if (dead) deadDepth--
+      append(block)
     } else {
       groupBuffer.push(stmt)
     }
@@ -283,6 +295,9 @@ function isBranchingStatement(stmt) {
     case 'ReturnStatement':
     case 'ThrowStatement':
     case 'TryStatement':
+    case 'BreakStatement':
+    case 'ContinueStatement':
+    case 'LabeledStatement':
       return true
     case 'ExpressionStatement':
       return stmt.expression.type === 'AwaitExpression'
@@ -308,6 +323,11 @@ function processBranchingStatement(stmt, rawCode, nodes) {
       return processTerminal(stmt, rawCode, nodes)
     case 'TryStatement':
       return processTry(stmt, rawCode, nodes)
+    case 'BreakStatement':
+    case 'ContinueStatement':
+      return processJump(stmt, rawCode, nodes)
+    case 'LabeledStatement':
+      return processLabeled(stmt, rawCode, nodes)
     case 'ExpressionStatement':
     case 'VariableDeclaration':
       return processAwait(stmt, rawCode, nodes)
@@ -343,18 +363,55 @@ function processIf(stmt, rawCode, nodes) {
   }
 }
 
-function processLoop(stmt, rawCode, nodes) {
+function processLoop(stmt, rawCode, nodes, labels = []) {
   const id = makeNode(
     nodes, 'loop', labelFromNode(stmt, rawCode), rawCode,
     stmt.loc.start.line, stmt.loc.end.line,
   )
+  const target = { loopId: id, labels, breaks: [] }
+  jumpTargets.push(target)
   const body = walkStatements(blockBody(stmt.body), rawCode, nodes)
+  jumpTargets.pop()
   if (body.entry) {
     connect(nodes, id, body.entry, 'each')
     // End of the body goes round again.
     wire(nodes, body.exits.map((e) => ({ ...e, label: 'repeat' })), id)
   }
-  return { entry: id, exits: [{ id, label: 'done' }] }
+  return { entry: id, exits: [{ id, label: 'done' }, ...target.breaks] }
+}
+
+/** `label: loop` passes its labels to the loop; `label: { … }` can only be left with `break label`. */
+function processLabeled(stmt, rawCode, nodes) {
+  const labels = []
+  let inner = stmt
+  while (inner.type === 'LabeledStatement') {
+    labels.push(inner.label.name)
+    inner = inner.body
+  }
+  if (/^(For|While|DoWhile)/.test(inner.type)) return processLoop(inner, rawCode, nodes, labels)
+
+  const target = { loopId: null, labels, breaks: [] }
+  jumpTargets.push(target)
+  const body = walkStatements(blockBody(inner), rawCode, nodes)
+  jumpTargets.pop()
+  return { entry: body.entry, exits: [...body.exits, ...target.breaks] }
+}
+
+function processJump(stmt, rawCode, nodes) {
+  const isBreak = stmt.type === 'BreakStatement'
+  const name = stmt.label?.name
+  const keyword = isBreak ? 'break' : 'continue'
+  const id = makeNode(
+    nodes, keyword, name ? `${keyword} ${name}`.slice(0, 40) : keyword, rawCode,
+    stmt.loc.start.line, stmt.loc.end.line,
+  )
+  // A jump that never runs must not add a path into live code.
+  if (deadDepth === 0) {
+    const target = jumpTargets.findLast((t) => (name ? t.labels.includes(name) : t.loopId))
+    if (isBreak) target.breaks.push({ id, label: target.loopId ? 'done' : '' })
+    else connect(nodes, id, target.loopId, 'repeat')
+  }
+  return { entry: id, exits: [] } // ends the path here; the target picks it up
 }
 
 function processTerminal(stmt, rawCode, nodes) {

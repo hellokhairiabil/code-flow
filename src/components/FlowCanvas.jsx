@@ -19,6 +19,8 @@ export const NODE_COLORS = {
   entry: '#3B82F6',
   condition: '#EAB308',
   loop: '#8B5CF6',
+  break: '#8B5CF6',
+  continue: '#8B5CF6',
   call: '#6B7280',
   return: '#22C55E',
   throw: '#EF4444',

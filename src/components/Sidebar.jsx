@@ -12,6 +12,8 @@ const NODE_COLORS = {
   entry:     'var(--glow)',
   condition: 'var(--warn)',
   loop:      '#b9a3ff',
+  break:     '#b9a3ff',
+  continue:  '#b9a3ff',
   call:      'var(--text-dim)',
   return:    'var(--ok)',
   throw:     'var(--danger)',
