@@ -36,6 +36,7 @@ function edgeTypeForTarget(targetType) {
 
 function paramName(p) {
   switch (p.type) {
+    case 'TSParameterProperty': return paramName(p.parameter)
     case 'AssignmentPattern': return paramName(p.left)
     case 'RestElement': return `...${paramName(p.argument)}`
     case 'ObjectPattern': return '{…}'
