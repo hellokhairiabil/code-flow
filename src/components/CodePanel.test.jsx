@@ -28,3 +28,10 @@ test('drawing pasted code sends nothing to the network', () => {
   expect(drawn).toBe('first(a)')
   expect(sent).not.toHaveBeenCalled()
 })
+
+test('the picker draws the chosen function, also when that is the first one', async () => {
+  await enter('#cf-function', 'change', '1')
+  expect(drawn).toBe('second(b)')
+  await enter('#cf-function', 'change', '0')
+  expect(drawn).toBe('first(a)')
+})
