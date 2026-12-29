@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import ReactFlow, {
+  getNodesBounds,
+  getViewportForBounds,
   Background,
   MiniMap,
   Handle,
@@ -33,6 +35,10 @@ export const NODE_COLORS = {
 
 const NODE_WIDTH = 220
 const NODE_HEIGHT = 64
+const MAX_ZOOM = 2
+const READABLE_ZOOM = 0.6 // any smaller and node titles drop below 8px
+const START_ZOOM = 0.8 // for graphs that do not fit
+const NARROW = 520 // canvas width below which the minimap makes way for the graph
 const STEP = 0.6 // seconds a pulse takes to cross one edge (= 15% of cycle)
 
 // ── Layout ───────────────────────────────────────────────────
@@ -40,7 +46,7 @@ export function layoutNodes(flowNodes) {
   const g = new dagre.graphlib.Graph()
   g.setDefaultEdgeLabel(() => ({}))
   // Keep dagre's default acyclicer: 'greedy' reverses the edge into a loop body and draws the body above its loop.
-  g.setGraph({ rankdir: 'TB', marginx: 40, marginy: 40, ranksep: 110, nodesep: 90, ranker: 'network-simplex' })
+  g.setGraph({ rankdir: 'TB', marginx: 40, marginy: 40, ranksep: 64, nodesep: 48, ranker: 'network-simplex' })
   flowNodes.forEach((n) => g.setNode(n.id, { width: NODE_WIDTH, height: NODE_HEIGHT }))
   flowNodes.forEach((n) => n.connections.forEach((c) => g.setEdge(n.id, c.target)))
   dagre.layout(g)
@@ -50,6 +56,21 @@ export function layoutNodes(flowNodes) {
     pos[n.id] = p ? { x: p.x - NODE_WIDTH / 2, y: p.y - NODE_HEIGHT / 2 } : { x: 0, y: 0 }
   })
   return pos
+}
+
+/** The whole graph while its text stays readable, otherwise the start of the function at a normal size. */
+export function firstView(rfNodes, { width, height }) {
+  if (!rfNodes.length) return { x: 0, y: 0, zoom: 1 }
+  const bounds = getNodesBounds(rfNodes.map((n) => ({ ...n, width: NODE_WIDTH, height: NODE_HEIGHT })))
+  const whole = getViewportForBounds(bounds, width, height, 0, MAX_ZOOM, width < NARROW ? 0.15 : 0.25)
+  if (whole.zoom >= READABLE_ZOOM) return whole
+
+  const entry = rfNodes[0].position
+  return {
+    x: width / 2 - (entry.x + NODE_WIDTH / 2) * START_ZOOM,
+    y: 40 - entry.y * START_ZOOM,
+    zoom: START_ZOOM,
+  }
 }
 
 // BFS depth from entry node(s) — drives pulse/arrival timing
@@ -177,39 +198,42 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
 
   const onPaneClick = useCallback(() => { onDeselect?.() }, [onDeselect])
 
-  // Re-fit on container resize (panels are user-resizable); narrow mode hides minimap
   const wrapRef = useRef(null)
   const rfRef = useRef(null)
-  const [narrow, setNarrow] = useState(false)
-  const padding = narrow ? 0.15 : 0.25
-  const onInit = useCallback((inst) => { rfRef.current = inst }, [])
+  const shownRef = useRef(null) // the last view set by code: any other position is the reader's own
+  const onInit = useCallback((inst) => {
+    rfRef.current = inst
+    shownRef.current = inst.getViewport()
+  }, [])
+  const [box, setBox] = useState(null) // size of the canvas, null until it is on screen
+  const view = useMemo(() => box && firstView(graph.rfNodes, box), [graph, box])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = wrapRef.current
-    if (!el || typeof ResizeObserver === 'undefined') return
+    const measure = () => {
+      // Hidden behind another tab on phones: keep the last size.
+      if (el.clientWidth) setBox({ width: el.clientWidth, height: el.clientHeight })
+    }
+    measure()
     let t
-    const ro = new ResizeObserver(([entry]) => {
-      const w = entry.contentRect.width
-      const isNarrow = w < 520
-      setNarrow(isNarrow)
-      clearTimeout(t)
-      t = setTimeout(() => rfRef.current?.fitView({ padding: isNarrow ? 0.15 : 0.25 }), 120)
-    })
+    const ro = new ResizeObserver(() => { clearTimeout(t); t = setTimeout(measure, 120) })
     ro.observe(el)
     return () => { clearTimeout(t); ro.disconnect() }
   }, [])
 
-  // Re-fit when a new graph arrives
+  // Follow the size of the canvas (panels are user-resizable) until the reader pans or zooms.
   useEffect(() => {
-    if (!graph.rfNodes.length) return
-    const id = requestAnimationFrame(() => rfRef.current?.fitView({ padding }))
-    return () => cancelAnimationFrame(id)
-  }, [graph]) // eslint-disable-line react-hooks/exhaustive-deps
+    const now = rfRef.current?.getViewport()
+    if (!now || ['x', 'y', 'zoom'].some((k) => now[k] !== shownRef.current[k])) return
+    rfRef.current.setViewport(view)
+    shownRef.current = view
+  }, [view])
 
   const hasNodes = flowNodes?.length > 0
 
   return (
     <div className="cf-canvas" ref={wrapRef}>
+      {view && (
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -220,12 +244,11 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
         onNodeClick={onNodeClick}
         onPaneClick={onPaneClick}
         onInit={onInit}
-        fitView
-        fitViewOptions={{ padding }}
+        defaultViewport={view}
         panOnDrag
         zoomOnPinch
         minZoom={0.2}
-        maxZoom={2}
+        maxZoom={MAX_ZOOM}
         attributionPosition="bottom-left"
         nodesDraggable
         nodesConnectable={false}
@@ -233,7 +256,7 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
         proOptions={{ hideAttribution: true }}
       >
         <Background variant="dots" color="rgba(255,255,255,0.05)" gap={20} size={1} />
-        {hasNodes && !narrow && (
+        {hasNodes && box.width >= NARROW && (
         <MiniMap
           nodeColor={(n) => NODE_COLORS[n.data?._flowNode?.type] || '#D1D5DB'}
           nodeStrokeWidth={0}
@@ -243,6 +266,7 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
         />
         )}
       </ReactFlow>
+      )}
       {!hasNodes && <div className="cf-empty"><p className="cf-empty__text">Paste a function to see its flow</p></div>}
     </div>
   )
