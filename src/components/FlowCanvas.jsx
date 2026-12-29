@@ -8,7 +8,6 @@ import ReactFlow, {
   Position,
   BaseEdge,
   EdgeLabelRenderer,
-  getBezierPath,
   useNodesState,
   useEdgesState,
 } from 'reactflow'
@@ -39,9 +38,11 @@ const MAX_ZOOM = 2
 const READABLE_ZOOM = 0.6 // any smaller and node titles drop below 8px
 const START_ZOOM = 0.8 // for graphs that do not fit
 const NARROW = 520 // canvas width below which the minimap makes way for the graph
+const SIDE = 20 // how far a path going back up stays from the side of a node
 const STEP = 0.6 // seconds a pulse takes to cross one edge (= 15% of cycle)
 
 // ── Layout ───────────────────────────────────────────────────
+/** Where every node goes, and for every path its lane: the spot dagre keeps free for it in each row it passes. */
 export function layoutNodes(flowNodes) {
   const g = new dagre.graphlib.Graph()
   g.setDefaultEdgeLabel(() => ({}))
@@ -55,13 +56,57 @@ export function layoutNodes(flowNodes) {
     const p = g.node(n.id)
     pos[n.id] = p ? { x: p.x - NODE_WIDTH / 2, y: p.y - NODE_HEIGHT / 2 } : { x: 0, y: 0 }
   })
-  return pos
+  const rows = new Set(g.nodes().map((id) => g.node(id).y))
+  const lanes = {}
+  g.edges().forEach((e) => {
+    lanes[`${e.v} ${e.w}`] = g.edge(e).points.slice(1, -1).filter((p) => rows.has(p.y))
+  })
+  return { pos, lanes }
+}
+
+/** Leaves `a` and arrives at `b` vertically. */
+function bend(a, b) {
+  const middle = (a.y + b.y) / 2
+  return `C${a.x},${middle} ${b.x},${middle} ${b.x},${b.y}`
+}
+
+/**
+ * The line from the bottom of one node to the top of another, through its lane, so it never runs behind a node.
+ * A path back up to a loop uses the sides of both nodes, which sets it apart from the paths going down.
+ */
+export function routeEdge(from, to, lane = []) {
+  const up = to.y < from.y
+  const ahead = up ? -NODE_HEIGHT / 2 : NODE_HEIGHT / 2
+  const rows = lane.filter((p) => (p.y > from.y) !== (p.y > to.y)) // dragging a node can take it past a row
+  let start = `M${from.x},${from.y}`
+  let end = ''
+  if (up) {
+    const leave = rows[0]?.x > from.x ? 1 : -1
+    const enter = rows.at(-1)?.x > to.x ? 1 : -1
+    const a = { x: from.x + leave * (NODE_WIDTH / 2 + SIDE), y: from.y + ahead }
+    const b = { x: to.x + enter * (NODE_WIDTH / 2 + SIDE), y: to.y - ahead }
+    start = `M${from.x + leave * NODE_WIDTH / 2},${a.y} C${a.x},${a.y} ${a.x},${a.y} ${a.x},${a.y + ahead}`
+    end = `C${b.x},${b.y} ${b.x},${b.y} ${to.x + enter * NODE_WIDTH / 2},${b.y}`
+    from = { x: a.x, y: a.y + ahead }
+    to = { x: b.x, y: b.y - ahead }
+  }
+  const stops = [from, ...rows.flatMap((p) => [{ x: p.x, y: p.y - ahead }, { x: p.x, y: p.y + ahead }]), to]
+  const [a, b] = stops
+  return {
+    path: [start, ...stops.slice(1).map((stop, i) => bend(stops[i], stop)), end].join(' ').trim(),
+    // On the first bend, where paths from the same node have parted but the next row has not begun.
+    labelX: a.x + (b.x - a.x) * 0.78,
+    labelY: a.y + (b.y - a.y) * 0.66,
+  }
 }
 
 /** The whole graph while its text stays readable, otherwise the start of the function at a normal size. */
-export function firstView(rfNodes, { width, height }) {
+export function firstView({ rfNodes, lanes }, { width, height }) {
   if (!rfNodes.length) return { x: 0, y: 0, zoom: 1 }
-  const bounds = getNodesBounds(rfNodes.map((n) => ({ ...n, width: NODE_WIDTH, height: NODE_HEIGHT })))
+  const bounds = getNodesBounds([
+    ...rfNodes.map((n) => ({ ...n, width: NODE_WIDTH, height: NODE_HEIGHT })),
+    ...Object.values(lanes).flat().map((position) => ({ position })), // paths can run outside the nodes
+  ])
   const whole = getViewportForBounds(bounds, width, height, 0, MAX_ZOOM, width < NARROW ? 0.15 : 0.25)
   if (whole.zoom >= READABLE_ZOOM) return whole
 
@@ -117,8 +162,8 @@ function CodeNode({ data }) {
 }
 
 // ── Custom edge: glow + core + travelling pulse ──────────────
-function PulseEdge({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data, label }) {
-  const [path, lx, ly] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition })
+function PulseEdge({ sourceX, sourceY, targetX, targetY, data, label }) {
+  const { path, labelX, labelY } = routeEdge({ x: sourceX, y: sourceY }, { x: targetX, y: targetY }, data.lane)
   const vars = { '--cf-cycle': `${data.cycle}s`, '--cf-delay': `${data.delay}s` }
   const tailVars = { ...vars, '--cf-delay': `${data.delay + 0.05}s` }
   return (
@@ -129,7 +174,7 @@ function PulseEdge({ sourceX, sourceY, targetX, targetY, sourcePosition, targetP
       <path d={path} pathLength={1} className="cf-edge__pulse" style={vars} />
       {label && (
         <EdgeLabelRenderer>
-          <div className="cf-edge__label" style={{ transform: `translate(-50%,-50%) translate(${lx}px,${ly}px)` }}>
+          <div className="cf-edge__label" style={{ transform: `translate(-50%,-50%) translate(${labelX}px,${labelY}px)` }}>
             {label}
           </div>
         </EdgeLabelRenderer>
@@ -142,8 +187,8 @@ const nodeTypes = { code: CodeNode }
 const edgeTypes = { pulse: PulseEdge }
 
 function toReactFlow(flowNodes) {
-  if (!flowNodes?.length) return { rfNodes: [], rfEdges: [] }
-  const pos = layoutNodes(flowNodes)
+  if (!flowNodes?.length) return { rfNodes: [], rfEdges: [], lanes: {} }
+  const { pos, lanes } = layoutNodes(flowNodes)
   const depth = computeDepths(flowNodes)
   const maxDepth = Math.max(0, ...Object.values(depth))
   // cycle long enough for the wave to finish, pulse travel stays 15% of cycle
@@ -167,11 +212,11 @@ function toReactFlow(flowNodes) {
         target: c.target,
         type: 'pulse',
         label: c.label || undefined,
-        data: { edgeType: c.edgeType, cycle, delay: d(n.id) * step },
+        data: { edgeType: c.edgeType, lane: lanes[`${n.id} ${c.target}`], cycle, delay: d(n.id) * step },
       })
     })
   })
-  return { rfNodes, rfEdges }
+  return { rfNodes, rfEdges, lanes }
 }
 
 export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSelect, onDeselect }) {
@@ -206,7 +251,7 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
     shownRef.current = inst.getViewport()
   }, [])
   const [box, setBox] = useState(null) // size of the canvas, null until it is on screen
-  const view = useMemo(() => box && firstView(graph.rfNodes, box), [graph, box])
+  const view = useMemo(() => box && firstView(graph, box), [graph, box])
 
   useLayoutEffect(() => {
     const el = wrapRef.current
