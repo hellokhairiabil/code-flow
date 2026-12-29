@@ -286,3 +286,26 @@ test('code that can never run still has its own paths', () => {
   expect(edgesFrom('continue')).toEqual(['-> finally'])
   expect(edgesFrom('close()')).toEqual(['-repeat> while (xs) {'])
 })
+
+test.each(['while (true)', 'while (1)', 'for (;;)'])('%s can only be left from the inside', (loop) => {
+  const { nodes, edgesFrom } = graph(`
+    ${loop} {
+      if (xs.last)
+        break
+      if (xs.found)
+        return xs
+    }
+    throw new Error('empty')`)
+  expect(edgesFrom(`${loop} {`)).toEqual(['-each> if (xs.last)'])
+  expect(edgesFrom('break')).toEqual(["-done> throw new Error('empty')"])
+  expect(nodes[0].warnings).toEqual([])
+})
+
+test('code after a loop that never ends is unreachable', () => {
+  const { nodes } = graph(`
+    while (true) {
+      work()
+    }
+    never()`)
+  expect(nodes.at(-1).warnings.map((w) => w.code)).toEqual(['unreachable'])
+})

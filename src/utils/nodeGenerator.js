@@ -120,6 +120,7 @@ function describe(node, nodes) {
     case 'switch':
       return 'Compares one value with every case and follows the first that matches.'
     case 'loop': {
+      if (node.endless) return 'Repeats its body without end. Only a break, return or throw inside it gets out.'
       const d = by('done')
       return `Repeats its body for each iteration${d ? `, then continues to ${to(d)}` : ''}.`
     }
@@ -209,12 +210,12 @@ function walkStatements(statements, rawCode, nodes) {
     if (exits === null) {
       entry = block.entry
     } else if (exits.length === 0) {
-      // Every earlier path returned, threw or jumped away: this code can never run.
+      // No earlier path gets here: this code can never run.
       if (!unreachableMarked) {
         getNode(nodes, block.entry).warnings.push({
           severity: 'warning',
           code: 'unreachable',
-          message: 'Unreachable code: every path before this returns, throws or jumps away.',
+          message: 'Unreachable code: every path before this returns, throws, jumps away or loops forever.',
         })
         unreachableMarked = true
       }
@@ -429,7 +430,15 @@ function processLoop(stmt, rawCode, nodes, labels = []) {
     // End of the body goes round again.
     wire(nodes, body.exits.map((e) => ({ ...e, label: 'repeat' })), id)
   }
-  return { entry: id, exits: [{ id, label: 'done' }, ...frame.breaks] }
+  const endless = isEndless(stmt)
+  getNode(nodes, id).endless = endless
+  return { entry: id, exits: endless ? frame.breaks : [{ id, label: 'done' }, ...frame.breaks] }
+}
+
+/** `while (true)` and `for (;;)` never finish on their own. */
+function isEndless({ type, test }) {
+  if (type === 'ForStatement' && !test) return true
+  return /^(Boolean|Numeric)Literal$/.test(test?.type) && !!test.value
 }
 
 /** `label: loop` passes its labels to the loop; `label: { … }` can only be left with `break label`. */
