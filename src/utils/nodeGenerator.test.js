@@ -4,7 +4,7 @@ import { generateNodes } from './nodeGenerator'
 
 // Graph of a function body, with every edge written as "from -label> to".
 function graph(body) {
-  const code = `function f(xs) {${body}\n}`
+  const code = `async function f(xs) {${body}\n}`
   const nodes = generateNodes(parseFunction(code).ast, code)
   const name = Object.fromEntries(nodes.map((n) => [n.id, n.label]))
   const edgesFrom = (label) =>
@@ -161,4 +161,30 @@ test('statements in a bare block count like any other', () => {
       return 1
     };`)
   expect(nodes.map((n) => n.type)).toEqual(['entry', 'return'])
+})
+
+test('a throw inside try goes to its catch, and one inside catch goes further out', () => {
+  const { edgesFrom } = graph(`
+    try {
+      try {
+        if (xs)
+          throw new Error('inner')
+        work()
+      } catch (e) {
+        throw new Error('outer')
+      }
+    } catch (last) {
+      log(last)
+    }
+    throw new Error('end')`)
+  expect(edgesFrom("throw new Error('inner')")).toEqual(['-error> catch (e)'])
+  expect(edgesFrom("throw new Error('outer')")).toEqual(['-error> catch (last)'])
+  expect(edgesFrom("throw new Error('end')")).toEqual([])
+})
+
+test('only a try with a catch guards an await', () => {
+  const codes = (body) => graph(body).nodes.flatMap((n) => n.warnings.map((w) => w.code))
+  expect(codes('try {\n await a()\n } catch (e) {\n log(e)\n }')).toEqual([])
+  expect(codes('try {\n await a()\n } finally {\n done()\n }')).toEqual(['unhandled-await'])
+  expect(codes('try {\n work()\n } catch (e) {\n await a()\n }')).toEqual(['unhandled-await'])
 })

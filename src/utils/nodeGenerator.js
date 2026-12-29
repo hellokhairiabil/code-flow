@@ -6,9 +6,8 @@
 import { defaultFunction, findFunctions } from './findFunctions'
 
 let nodeCounter = 0
-let tryDepth = 0 // >0 while walking inside a try block
 let deadDepth = 0 // >0 while walking code that can never run
-let jumpTargets = [] // enclosing loops, switches and labelled blocks, innermost last
+let frames = [] // enclosing loops, switches, labelled blocks and tries, innermost last
 
 function nextId() {
   nodeCounter++
@@ -84,9 +83,8 @@ export function generateNodes(ast, rawCode, fn = defaultFunction(findFunctions(a
 
   // Walk the body as a control-flow graph: every block reports where it
   // starts and which paths are still open (and with which label) after it.
-  tryDepth = 0
   deadDepth = 0
-  jumpTargets = []
+  frames = []
   const isBlockBody = funcNode.body.type === 'BlockStatement'
   const body = isBlockBody
     ? walkStatements(funcNode.body.body, rawCode, nodes)
@@ -136,7 +134,7 @@ function describe(node, nodes) {
     case 'return':
       return node.hasValue ? 'Ends the function and hands a value back to the caller.' : 'Ends the function without a value.'
     case 'throw':
-      return 'Stops this path by throwing an error up to the nearest catch, or to the caller.'
+      return out[0] ? `Throws an error, which ${to(out[0])} handles.` : 'Throws an error to the caller and ends the function.'
     case 'break':
       return `Jumps out early${out[0] ? ` and continues to ${to(out[0])}` : ''}, skipping whatever is left inside.`
     case 'continue':
@@ -348,8 +346,8 @@ function processSwitch(stmt, rawCode, nodes) {
     nodes, 'switch', labelFromNode(stmt, rawCode), rawCode,
     stmt.loc.start.line, stmt.loc.end.line,
   )
-  const target = { loopId: null, isSwitch: true, labels: [], breaks: [] }
-  jumpTargets.push(target)
+  const frame = { isSwitch: true, labels: [], breaks: [] }
+  frames.push(frame)
 
   let tests = [] // cases waiting for a body: `case 1: case 2: …` share the next one
   const idle = [] // cases that do nothing and go straight on
@@ -372,16 +370,16 @@ function processSwitch(stmt, rawCode, nodes) {
     }
     tests = []
     if (closed) {
-      target.breaks.push(...falling)
+      frame.breaks.push(...falling)
       falling = []
     }
   }
-  jumpTargets.pop()
+  frames.pop()
 
   idle.push(...tests)
   if (stmt.cases.every((c) => c.test)) idle.push('no match')
   const straight = idle.length ? [{ id, label: cut(idle.join(', '), 32) }] : []
-  return { entry: id, exits: [...falling, ...target.breaks, ...straight] }
+  return { entry: id, exits: [...falling, ...frame.breaks, ...straight] }
 }
 
 function processLoop(stmt, rawCode, nodes, labels = []) {
@@ -389,16 +387,16 @@ function processLoop(stmt, rawCode, nodes, labels = []) {
     nodes, 'loop', labelFromNode(stmt, rawCode), rawCode,
     stmt.loc.start.line, stmt.loc.end.line,
   )
-  const target = { loopId: id, labels, breaks: [] }
-  jumpTargets.push(target)
+  const frame = { loopId: id, labels, breaks: [] }
+  frames.push(frame)
   const body = walkStatements(blockBody(stmt.body), rawCode, nodes)
-  jumpTargets.pop()
+  frames.pop()
   if (body.entry) {
     connect(nodes, id, body.entry, 'each')
     // End of the body goes round again.
     wire(nodes, body.exits.map((e) => ({ ...e, label: 'repeat' })), id)
   }
-  return { entry: id, exits: [{ id, label: 'done' }, ...target.breaks] }
+  return { entry: id, exits: [{ id, label: 'done' }, ...frame.breaks] }
 }
 
 /** `label: loop` passes its labels to the loop; `label: { … }` can only be left with `break label`. */
@@ -411,11 +409,11 @@ function processLabeled(stmt, rawCode, nodes) {
   }
   if (/^(For|While|DoWhile)/.test(inner.type)) return processLoop(inner, rawCode, nodes, labels)
 
-  const target = { loopId: null, labels, breaks: [] }
-  jumpTargets.push(target)
+  const frame = { labels, breaks: [] }
+  frames.push(frame)
   const body = walkStatements(blockBody(inner), rawCode, nodes)
-  jumpTargets.pop()
-  return { entry: body.entry, exits: [...body.exits, ...target.breaks] }
+  frames.pop()
+  return { entry: body.entry, exits: [...body.exits, ...frame.breaks] }
 }
 
 function processJump(stmt, rawCode, nodes) {
@@ -428,7 +426,7 @@ function processJump(stmt, rawCode, nodes) {
   )
   // A jump that never runs must not add a path into live code.
   if (deadDepth === 0) {
-    const target = jumpTargets.findLast((t) => (name ? t.labels.includes(name) : t.loopId || (isBreak && t.isSwitch)))
+    const target = frames.findLast((f) => (name ? f.labels?.includes(name) : f.loopId || (isBreak && f.isSwitch)))
     if (isBreak) target.breaks.push({ id, label: target.loopId ? 'done' : '' })
     else connect(nodes, id, target.loopId, 'repeat')
   }
@@ -442,6 +440,8 @@ function processTerminal(stmt, rawCode, nodes) {
     stmt.loc.start.line, stmt.loc.end.line
   )
   if (type === 'return') getNode(nodes, id).hasValue = !!stmt.argument
+  // A throw inside try is not the end: the closest try with a catch picks it up.
+  else if (deadDepth === 0) frames.findLast((f) => f.thrown)?.thrown.push({ id, label: 'error' })
   return { entry: id, exits: [] } // ends the path
 }
 
@@ -451,9 +451,10 @@ function processTry(stmt, rawCode, nodes) {
     stmt.loc.start.line, stmt.loc.end.line,
   )
 
-  tryDepth++
+  const frame = stmt.handler ? { thrown: [] } : {}
+  frames.push(frame)
   const tryBody = walkStatements(stmt.block.body, rawCode, nodes)
-  tryDepth--
+  frames.pop()
   let exits = tryBody.entry ? tryBody.exits : [{ id: tryId, label: '' }]
   if (tryBody.entry) connect(nodes, tryId, tryBody.entry, '')
 
@@ -464,6 +465,7 @@ function processTry(stmt, rawCode, nodes) {
       stmt.handler.loc.start.line, stmt.handler.loc.end.line,
     )
     connect(nodes, tryId, catchId, 'error')
+    wire(nodes, frame.thrown, catchId)
 
     const catchBody = walkStatements(stmt.handler.body.body, rawCode, nodes)
     if (!catchBody.entry) {
@@ -493,7 +495,7 @@ function processAwait(stmt, rawCode, nodes) {
     nodes, 'call', labelFromNode(stmt, rawCode), rawCode,
     stmt.loc.start.line, stmt.loc.end.line
   )
-  if (tryDepth === 0) {
+  if (!frames.some((f) => f.thrown)) {
     getNode(nodes, id).warnings.push({
       severity: 'warning',
       code: 'unhandled-await',
