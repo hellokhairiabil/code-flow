@@ -405,3 +405,15 @@ test('a title that is too long says so', () => {
   expect(nodes[1].label).toMatch(/^return xs\.filter\(.*…$/)
   expect(nodes[1].label.length).toBeLessThanOrEqual(60)
 })
+
+test('the code of a node keeps its shape without the indentation around it', () => {
+  const { nodes } = graph(`
+    while (xs) {
+      if (xs.a) {
+        a()
+      }
+    }`)
+  expect(nodes[1].code).toBe('while (xs) {\n  if (xs.a) {\n    a()\n  }\n}')
+  expect(nodes[2].code).toBe('if (xs.a) {\n  a()\n}')
+  expect(nodes[3].code).toBe('a()')
+})

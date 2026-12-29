@@ -14,9 +14,11 @@ function nextId() {
   return `node_${nodeCounter}`
 }
 
+/** Whole lines of the source, moved left as far as the first one allows. */
 function codeLines(rawCode, start, end) {
-  const lines = rawCode.split('\n')
-  return lines.slice(start - 1, end).join('\n').trim()
+  const lines = rawCode.split('\n').slice(start - 1, end)
+  const indent = lines[0].search(/\S|$/)
+  return lines.map((line) => line.slice(Math.min(indent, line.search(/\S|$/)))).join('\n').trim()
 }
 
 const MAX_TITLE = 60 // about two lines in a node
