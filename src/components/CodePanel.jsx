@@ -67,7 +67,8 @@ export default function CodePanel({
         return
       }
 
-      onVisualize(enrichedNodes, code)
+      // Same array back means no new labels: skip a second render and wave.
+      if (enrichedNodes !== rawNodes) onVisualize(enrichedNodes, code)
 
     } catch (e) {
       setError(`Generation error: ${e.message}`)
