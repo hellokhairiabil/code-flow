@@ -15,7 +15,7 @@
 
 **5. Tampilan awal.** Graph ditampilkan utuh kalau masih terbaca. Kalau tidak, tampilan mulai dari node pertama dengan ukuran yang terbaca, dan minimap menunjukkan sisanya.
 
-**6. Garis.** Dagre menyisakan ruang kosong di setiap baris node untuk garis yang melewatinya, dan garis digambar lewat ruang itu. Garis yang kembali ke loop keluar dan masuk dari sisi node, lalu berakhir dengan panah. Garis yang menuju `throw` atau membawa error digambar putus-putus.
+**6. Tata letak dan garis.** Node disusun mengikuti sarang kodenya: cabang berdampingan, lalu kelanjutannya lurus di bawah. Isi loop berada di antara loop dan kode sesudahnya. Setiap garis punya kolom sendiri, jadi garis hanya menyatu kalau asal atau tujuannya sama. Semua garis yang kembali ke loop bergabung jadi satu garis ungu di sisi kiri dan berakhir dengan panah. Garis yang menuju `throw` atau membawa error digambar putus-putus. Node yang disorot atau dibuka menyala bersama garis dan tetangganya, sisanya meredup.
 
 **7. Judul.** Judul node adalah kodenya sendiri dalam satu baris, sampai sebelum isi bloknya. Lebih dari 60 karakter dipotong dengan `…`.
 
@@ -23,7 +23,7 @@
 
 ## Stack
 
-Tetap: React, React Flow, dagre, `@babel/parser`, dan tes lewat `bun test`. Tidak ada dependency baru.
+React, React Flow, `@babel/parser`, dan tes lewat `bun test`. Tata letak dihitung sendiri di `layoutFlow.js`, karena dagre tidak mengenal loop dan mencampur garis baliknya dengan isi loop.
 
 ## Constraints dan trade-off
 
@@ -35,7 +35,7 @@ Tetap: React, React Flow, dagre, `@babel/parser`, dan tes lewat `bun test`. Tida
 | Satu garis `error` dari node `try` mewakili semua isinya, kecuali `throw` yang punya garis sendiri | Hampir setiap baris bisa melempar error, jadi garis per baris akan memenuhi graph | Tidak terlihat baris mana yang gagal |
 | Error yang lolos dari `catch` menuju `finally` hanya digambar kalau tidak ada jalur lain ke sana | Tanpa itu setiap `finally` mendapat garis error yang jarang berarti | Kemungkinan itu tidak terlihat di graph lainnya |
 | Ternary, `&&`, dan `\|\|` tidak dipecah | Umumnya memilih nilai, bukan jalur | Cabang yang ditulis dengan `&&` tidak terlihat |
-| Label ditaruh di belokan pertama garis | Label selalu dekat dengan node asalnya dan tidak pernah tertutup node | Di 23 dari 3.297 graph library ada label yang menindih label lain, umumnya `case` yang panjang |
+| Label ditaruh tepat di bawah percabangan, dan garis balik ke loop yang sama berbagi satu label | Label selalu dekat dengan node asalnya atau loop-nya, dan tidak pernah tertutup node | Di 2 dari 2.833 graph library masih ada label yang menindih label lain |
 
 Tidak ada keputusan yang sulit dibatalkan. Semuanya berjalan di browser, tanpa data tersimpan dan tanpa layanan luar.
 

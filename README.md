@@ -71,11 +71,11 @@ The inspector warns about four things:
 1. [`astParser.js`](src/utils/astParser.js) parses the code with Babel. Code that only makes sense inside a class or an object is wrapped in one first.
 2. [`findFunctions.js`](src/utils/findFunctions.js) lists the functions and names each one after its place in the code, such as `Cart.add` or `useEffect callback`.
 3. [`nodeGenerator.js`](src/utils/nodeGenerator.js) walks the chosen function. Each block reports its first node and the paths still open after it, and those paths are connected to whatever comes next. `return`, `throw`, `break` and `continue` travel outwards until something stops them: a `catch`, a `finally`, a loop or a `switch`.
-4. [`FlowCanvas.jsx`](src/components/FlowCanvas.jsx) arranges the nodes from top to bottom with dagre, leads every line around the nodes in its way, and draws it all with React Flow.
+4. [`FlowCanvas.jsx`](src/components/FlowCanvas.jsx) draws the graph with React Flow. [`layoutFlow.js`](src/components/flow/layoutFlow.js) places every node the way the code is nested and gives each line a column of its own.
 
 [`CodePanel.jsx`](src/components/CodePanel.jsx) is the editor, [`Sidebar.jsx`](src/components/Sidebar.jsx) is the inspector, and [`App.jsx`](src/App.jsx) holds the layout and the wave between two graphs. [`aiLabeler.js`](src/utils/aiLabeler.js) can rewrite node labels with Claude, but it is off: the app never gives it an API key.
 
-Built with React 19, Vite 6, React Flow 11, dagre, `@babel/parser`, highlight.js and [distortion-waves](https://libraries.dev/waves).
+Built with React 19, Vite 6, React Flow 11, `@babel/parser`, highlight.js and [distortion-waves](https://libraries.dev/waves).
 
 ## Develop
 
