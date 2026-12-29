@@ -75,10 +75,10 @@
 
 /* ── Edges ─────────────────────────────────────────────── */
 /* Lines that end in the same place share their last stretch, so they are solid: see-through ones would add up. */
-.cf-edge { --line-color: #7d88ab; }
+.cf-edge { --line-color: #7d88ab; transition: opacity .2s ease; }
 .cf-edge--back { --line-color: #7c63c4; }
-.cf-edge__glow { fill: none; stroke: var(--line-color); stroke-width: 7; opacity: 0; }
-.cf-edge__core { fill: none; stroke: var(--line-color); stroke-width: 1.25; }
+.cf-edge__glow { fill: none; stroke: var(--line-color); stroke-width: 7; opacity: 0; transition: opacity .2s ease; }
+.cf-edge__core { fill: none; stroke: var(--line-color); stroke-width: 1.25; transition: stroke .2s ease, stroke-width .2s ease; }
 .cf-edge--error .cf-edge__core { stroke-dasharray: 4 4; }
 .cf-edge__pulse, .cf-edge__tail {
   fill: none;
@@ -100,12 +100,33 @@
   border-radius: 4px;
   padding: 1px 5px;
   pointer-events: none;
+  transition: opacity .2s ease, color .2s ease;
 }
 
 @keyframes cf-pulse {
   0%     { stroke-dashoffset: 0.07; opacity: 1; }
   14.9%  { stroke-dashoffset: -1; opacity: 1; }
   15%, 100% { stroke-dashoffset: -1; opacity: 0; }
+}
+
+/* ── Focus: one node with its paths, the rest steps back ── */
+.react-flow__node .cf-node { transition: border-color .15s ease, box-shadow .2s ease, opacity .2s ease; }
+.has-focus .react-flow__node:not(.is-lit) .cf-node { opacity: .35; animation: none; }
+.has-focus .react-flow__edge:not(.is-lit) .cf-edge { opacity: .22; }
+.has-focus .react-flow__edge:not(.is-lit) :is(.cf-edge__pulse, .cf-edge__tail) { animation: none; }
+.has-focus .cf-edge__label:not(.is-lit) { opacity: .3; }
+.is-lit .cf-edge { --line-color: #dbe4ff; }
+.is-lit .cf-edge--back { --line-color: #b9a2ff; }
+.is-lit .cf-edge__core { stroke-width: 2; }
+.is-lit .cf-edge__glow { opacity: .16; }
+.is-lit .cf-edge :is(.cf-edge__pulse, .cf-edge__tail) { --cf-cycle: 1.8s !important; --cf-delay: 0s !important; animation-name: cf-pulse-near; }
+.cf-edge__label.is-lit { color: var(--text, #e8e8ec); border-color: var(--line-strong, rgba(255,255,255,.14)); }
+.cf-node:active { transform: scale(.985); }
+
+@keyframes cf-pulse-near {
+  0%   { stroke-dashoffset: 0.07; opacity: 1; }
+  54%  { stroke-dashoffset: -1; opacity: 1; }
+  55%, 100% { stroke-dashoffset: -1; opacity: 0; }
 }
 
 /* ── Chrome ────────────────────────────────────────────── */
@@ -139,4 +160,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .cf-edge__pulse, .cf-edge__tail, .cf-node { animation: none; }
+  .cf-node:active { transform: none; }
 }

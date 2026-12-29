@@ -173,7 +173,7 @@ function PulseEdge({ sourceX, sourceY, targetX, targetY, data, label, markerEnd 
       <path d={path} pathLength={1} className="cf-edge__pulse" style={vars} />
       {label && (
         <EdgeLabelRenderer>
-          <div className="cf-edge__label" style={{ transform: `translate(-50%,-50%) translate(${spot.x}px,${spot.y}px)` }}>
+          <div className={`cf-edge__label${data.lit ? ' is-lit' : ''}`} style={{ transform: `translate(-50%,-50%) translate(${spot.x}px,${spot.y}px)` }}>
             {label}
           </div>
         </EdgeLabelRenderer>
@@ -258,6 +258,20 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
     if (onNodeSelect && node.data._flowNode) onNodeSelect(node.data._flowNode)
   }, [onNodeSelect])
 
+  // The node under the mouse, or else the open one, lights up with its paths and neighbours. The rest steps back.
+  const [hovered, setHovered] = useState(null)
+  const focus = nodes.some((n) => n.id === hovered) ? hovered : selectedNodeId
+  const lit = useMemo(() => {
+    const near = graph.rfEdges.filter((e) => e.source === focus || e.target === focus)
+    return { edges: new Set(near.map((e) => e.id)), nodes: new Set(near.flatMap((e) => [e.source, e.target]).concat(focus ?? [])) }
+  }, [graph, focus])
+  const shownNodes = useMemo(() => nodes.map((n) => (lit.nodes.has(n.id) ? { ...n, className: 'is-lit' } : n)), [nodes, lit])
+  const shownEdges = useMemo(() => edges.map((e) => (
+    lit.edges.has(e.id) ? { ...e, className: 'is-lit', data: { ...e.data, lit: true } } : e
+  )), [edges, lit])
+  // On a touch screen a tap must not count as hovering.
+  const mouse = useMemo(() => matchMedia('(hover: hover) and (pointer: fine)').matches, [])
+
   const onPaneClick = useCallback(() => { onDeselect?.() }, [onDeselect])
 
   const wrapRef = useRef(null)
@@ -321,16 +335,18 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
   const hasNodes = flowNodes?.length > 0
 
   return (
-    <div className="cf-canvas" ref={wrapRef} onKeyDown={onKeyDown} onFocus={onFocus} onScrollCapture={onScroll}>
+    <div className={`cf-canvas${lit.nodes.size ? ' has-focus' : ''}`} ref={wrapRef} onKeyDown={onKeyDown} onFocus={onFocus} onScrollCapture={onScroll}>
       {view && (
       <ReactFlow
-        nodes={nodes}
-        edges={edges}
+        nodes={shownNodes}
+        edges={shownEdges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onNodeClick={onNodeClick}
+        onNodeMouseEnter={mouse ? (e, node) => setHovered(node.id) : undefined}
+        onNodeMouseLeave={mouse ? () => setHovered(null) : undefined}
         onPaneClick={onPaneClick}
         onInit={onInit}
         defaultViewport={view}
