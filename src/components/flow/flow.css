@@ -45,7 +45,12 @@
 }
 .cf-node__meta { margin-left: auto; color: var(--text-faint, #55555d); text-transform: none; letter-spacing: 0; }
 .cf-node__title {
-  padding: 6px 12px 11px;
+  /* Two lines at most: the layout counts on nodes of about the same height. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 6px 12px 11px;
   font-size: 13px;
   font-weight: 500;
   line-height: 1.35;

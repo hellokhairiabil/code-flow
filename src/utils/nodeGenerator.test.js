@@ -24,9 +24,9 @@ test('continue returns to its loop and break leaves it', () => {
       work(x)
     }
     after()`)
-  expect(edgesFrom('continue')).toEqual(['-repeat> for (const x of xs) {'])
+  expect(edgesFrom('continue')).toEqual(['-repeat> for (const x of xs)'])
   expect(edgesFrom('break')).toEqual(['-done> after()'])
-  expect(edgesFrom('work(x)')).toEqual(['-repeat> for (const x of xs) {'])
+  expect(edgesFrom('work(x)')).toEqual(['-repeat> for (const x of xs)'])
 })
 
 test('an inner break lands in the outer loop body', () => {
@@ -51,7 +51,7 @@ test('labels reach the outer loop', () => {
       }
     }
     after()`)
-  expect(edgesFrom('continue outer')).toEqual(['-repeat> outer: for (const a of xs) {'])
+  expect(edgesFrom('continue outer')).toEqual(['-repeat> outer: for (const a of xs)'])
   expect(edgesFrom('break outer')).toEqual(['-done> after()'])
 })
 
@@ -78,7 +78,7 @@ test('jumps work from inside try and catch', () => {
     }
     after()`)
   expect(edgesFrom('break')).toEqual(['-done> after()'])
-  expect(edgesFrom('continue')).toEqual(['-repeat> while (xs) {'])
+  expect(edgesFrom('continue')).toEqual(['-repeat> while (xs)'])
 })
 
 test('a jump that can never run is flagged and adds no path', () => {
@@ -107,7 +107,7 @@ test('every switch case is its own path', () => {
     }
     after()`)
   // 'a' and 'b' share a body, 'c' falls through to default, and a closing break needs no node.
-  expect(edgesFrom('switch (xs.kind) {')).toEqual(["-'a', 'b'> one()", "-'c'> two()", '-default> three()'])
+  expect(edgesFrom('switch (xs.kind)')).toEqual(["-'a', 'b'> one()", "-'c'> two()", '-default> three()'])
   expect(edgesFrom('one()')).toEqual(['-> after()'])
   expect(edgesFrom('two()')).toEqual(['-> three()'])
   expect(edgesFrom('three()')).toEqual(['-> after()'])
@@ -124,7 +124,7 @@ test('cases that do nothing go straight on, and so does a switch without default
       case 3:
     }
     after()`)
-  expect(edgesFrom('switch (xs) {')).toEqual(['-1> return 1', '-2, 3, no match> after()'])
+  expect(edgesFrom('switch (xs)')).toEqual(['-1> return 1', '-2, 3, no match> after()'])
 })
 
 test('inside a switch, break stops at the switch and continue reaches the loop', () => {
@@ -143,7 +143,7 @@ test('inside a switch, break stops at the switch and continue reaches the loop',
     }`)
   expect(edgesFrom('break')).toEqual(['-> after(x)'])
   expect(edgesFrom('work(x)')).toEqual(['-> after(x)'])
-  expect(edgesFrom('continue')).toEqual(['-repeat> for (const x of xs) {'])
+  expect(edgesFrom('continue')).toEqual(['-repeat> for (const x of xs)'])
 })
 
 test('a switch that returns in every case leaves no path open', () => {
@@ -210,7 +210,7 @@ test('every way out of a try runs finally first and then goes where it was going
     after()`)
   for (const label of ['continue', 'break', 'return x', 'work(x)']) expect(edgesFrom(label)).toEqual(['-> finally'])
   expect(edgesFrom('throw new Error(x)')).toEqual(['-error> finally'])
-  expect(edgesFrom('close(x)').sort()).toEqual(['-> next(x)', '-done> after()', '-repeat> for (const x of xs) {'])
+  expect(edgesFrom('close(x)').sort()).toEqual(['-> next(x)', '-done> after()', '-repeat> for (const x of xs)'])
 })
 
 test('nothing follows finally when every path before it has returned or thrown', () => {
@@ -284,7 +284,7 @@ test('code that can never run still has its own paths', () => {
       }
     }`)
   expect(edgesFrom('continue')).toEqual(['-> finally'])
-  expect(edgesFrom('close()')).toEqual(['-repeat> while (xs) {'])
+  expect(edgesFrom('close()')).toEqual(['-repeat> while (xs)'])
 })
 
 test.each(['while (true)', 'while (1)', 'for (;;)'])('%s can only be left from the inside', (loop) => {
@@ -296,7 +296,7 @@ test.each(['while (true)', 'while (1)', 'for (;;)'])('%s can only be left from t
         return xs
     }
     throw new Error('empty')`)
-  expect(edgesFrom(`${loop} {`)).toEqual(['-each> if (xs.last)'])
+  expect(edgesFrom(loop)).toEqual(['-each> if (xs.last)'])
   expect(edgesFrom('break')).toEqual(["-done> throw new Error('empty')"])
   expect(nodes[0].warnings).toEqual([])
 })
@@ -366,4 +366,23 @@ test('code that can never run is flagged once and stays connected', () => {
       more()`)
   expect(nodes.filter((n) => n.warnings.some((w) => w.code === 'unreachable')).map((n) => n.label)).toEqual(['work()'])
   expect(edgesFrom('work()')).toEqual(['-> if (xs)'])
+})
+
+test.each([
+  ['a one-line if', 'if (!xs) return null', ['if (!xs)', 'return null']],
+  ['an else if', 'if (xs) {\n a();\n} else if (!xs) {\n b();\n}', ['if (xs)', 'a()', 'if (!xs)', 'b()']],
+  ['a condition over several lines', 'if (\n xs.a &&\n xs.b\n) {\n a()\n}', ['if (xs.a && xs.b)', 'a()']],
+  ['a one-line loop', 'outer: for (const x of xs) work(x)', ['outer: for (const x of xs)', 'work(x)']],
+  ['a call over several lines', 'await save(\n xs,\n 1,\n)', ['await save(xs, 1)']],
+  ['a try', 'try { a() } catch (e) { b() } finally { c() }', ['try', 'a()', 'catch (e)', 'b()', 'finally', 'c()']],
+])('a node is titled with its own code: %s', (_, body, titles) => {
+  const { nodes } = graph(`\n${body}`)
+  expect(nodes.slice(1).map((n) => n.label).sort()).toEqual(titles.sort())
+})
+
+test('a title that is too long says so', () => {
+  const { nodes } = graph(`
+    return xs.filter((x) => x.isActive).map((x) => x.firstName + x.lastName).join(', ')`)
+  expect(nodes[1].label).toMatch(/^return xs\.filter\(.*…$/)
+  expect(nodes[1].label.length).toBeLessThanOrEqual(60)
 })

@@ -19,17 +19,30 @@ function codeLines(rawCode, start, end) {
   return lines.slice(start - 1, end).join('\n').trim()
 }
 
-function labelFromNode(astNode, rawCode) {
-  const line = codeLines(rawCode, astNode.loc.start.line, astNode.loc.start.line)
-  return line.trim().slice(0, 40)
-}
+const MAX_TITLE = 60 // about two lines in a node
 
 const cut = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 
-/** The code of one expression, or its first line when it spans several. */
-function expressionText({ loc: { start, end } }, rawCode) {
-  const line = rawCode.split('\n')[start.line - 1]
-  return line.slice(start.column, start.line === end.line ? end.column : undefined).trim()
+/** The code between two places, joined into one line. */
+function textBetween(rawCode, start, end) {
+  const lines = rawCode.split('\n').slice(start.line - 1, end.line)
+  lines.push(lines.pop().slice(0, end.column))
+  lines[0] = lines[0].slice(start.column)
+  if (lines.length === 1) return lines[0].trim()
+  return lines
+    .map((line) => line.replace(/(^|\s)\/\/.*/, '').trim())
+    .reduce((text, line) => {
+      const joins = /[([]$/.test(text) || /^([)\]]|\??\.\w)/.test(line) // no space inside brackets or before `.map()`
+      return joins ? text.replace(/,$/, '') + line : `${text} ${line}`.trim()
+    })
+}
+
+const expressionText = ({ loc }, rawCode) => textBetween(rawCode, loc.start, loc.end)
+
+/** A node is titled with its own code, up to the body when it has one. */
+function titleOf(stmt, rawCode) {
+  const end = (stmt.consequent ?? stmt.body)?.loc.start ?? stmt.loc.end
+  return cut(textBetween(rawCode, stmt.loc.start, end).replace(/;$/, ''), MAX_TITLE)
 }
 
 /**
@@ -67,7 +80,7 @@ export function generateNodes(ast, rawCode, fn = defaultFunction(findFunctions(a
   const entryId = nextId()
   const params = funcNode.params.map(paramName).join(', ')
   const asyncPrefix = funcNode.async ? 'async ' : ''
-  const entryLabel = `${asyncPrefix}${fn.name}(${params})`.slice(0, 40)
+  const entryLabel = cut(`${asyncPrefix}${fn.name}(${params})`, MAX_TITLE)
 
   nodes.push({
     id: entryId,
@@ -231,7 +244,7 @@ function walkStatements(statements, rawCode, nodes) {
     const first = groupBuffer[0]
     const last = groupBuffer[groupBuffer.length - 1]
     const id = makeNode(
-      nodes, 'group', labelFromNode(first, rawCode), rawCode,
+      nodes, 'group', titleOf(first, rawCode), rawCode,
       first.loc.start.line, last.loc.end.line
     )
     groupBuffer = []
@@ -363,7 +376,7 @@ function branch(nodes, condId, block, label) {
 
 function processIf(stmt, rawCode, nodes) {
   const id = makeNode(
-    nodes, 'condition', labelFromNode(stmt, rawCode), rawCode,
+    nodes, 'condition', titleOf(stmt, rawCode), rawCode,
     stmt.loc.start.line, stmt.loc.end.line,
   )
 
@@ -381,7 +394,7 @@ function processIf(stmt, rawCode, nodes) {
 
 function processSwitch(stmt, rawCode, nodes) {
   const id = makeNode(
-    nodes, 'switch', labelFromNode(stmt, rawCode), rawCode,
+    nodes, 'switch', cut(`switch (${expressionText(stmt.discriminant, rawCode)})`, MAX_TITLE), rawCode,
     stmt.loc.start.line, stmt.loc.end.line,
   )
   const frame = { isSwitch: true, breaks: [] }
@@ -420,8 +433,11 @@ function processSwitch(stmt, rawCode, nodes) {
 
 function processLoop(stmt, rawCode, nodes, labels = []) {
   const isDo = stmt.type === 'DoWhileStatement'
-  const label = isDo ? `while (${expressionText(stmt.test, rawCode)})`.slice(0, 40) : labelFromNode(stmt, rawCode)
-  const id = makeNode(nodes, 'loop', label, rawCode, stmt.loc.start.line, stmt.loc.end.line)
+  const title = isDo ? `while (${expressionText(stmt.test, rawCode)})` : titleOf(stmt, rawCode)
+  const id = makeNode(
+    nodes, 'loop', cut([...labels, title].join(': '), MAX_TITLE), rawCode,
+    stmt.loc.start.line, stmt.loc.end.line,
+  )
   const endless = isEndless(stmt)
   getNode(nodes, id).endless = endless
 
@@ -468,7 +484,7 @@ function processJump(stmt, rawCode, nodes) {
   const kind = stmt.type === 'BreakStatement' ? 'break' : 'continue'
   const name = stmt.label?.name
   const id = makeNode(
-    nodes, kind, name ? `${kind} ${name}`.slice(0, 40) : kind, rawCode,
+    nodes, kind, titleOf(stmt, rawCode), rawCode,
     stmt.loc.start.line, stmt.loc.end.line,
   )
   leave(nodes, [{ id, label: '' }], kind, name)
@@ -478,7 +494,7 @@ function processJump(stmt, rawCode, nodes) {
 function processTerminal(stmt, rawCode, nodes) {
   const type = stmt.type === 'ReturnStatement' ? 'return' : 'throw'
   const id = makeNode(
-    nodes, type, labelFromNode(stmt, rawCode), rawCode,
+    nodes, type, titleOf(stmt, rawCode), rawCode,
     stmt.loc.start.line, stmt.loc.end.line
   )
   if (type === 'return') getNode(nodes, id).hasValue = !!stmt.argument
@@ -489,7 +505,7 @@ function processTerminal(stmt, rawCode, nodes) {
 function processTry(stmt, rawCode, nodes) {
   const { block, handler, finalizer } = stmt
   const tryId = makeNode(
-    nodes, 'try', `try (${stmt.loc.start.line}–${stmt.loc.end.line})`, rawCode,
+    nodes, 'try', 'try', rawCode,
     stmt.loc.start.line, stmt.loc.end.line,
   )
 
@@ -500,9 +516,8 @@ function processTry(stmt, rawCode, nodes) {
   let lastPart = tryId
 
   if (handler) {
-    const param = handler.param?.name ?? ''
     const catchId = makeNode(
-      nodes, 'catch', `catch (${param})`.slice(0, 40), rawCode,
+      nodes, 'catch', titleOf(handler, rawCode), rawCode,
       handler.loc.start.line, handler.loc.end.line,
     )
     connect(nodes, tryId, catchId, 'error')
@@ -544,7 +559,7 @@ function processTry(stmt, rawCode, nodes) {
 
 function processAwait(stmt, rawCode, nodes) {
   const id = makeNode(
-    nodes, 'call', labelFromNode(stmt, rawCode), rawCode,
+    nodes, 'call', titleOf(stmt, rawCode), rawCode,
     stmt.loc.start.line, stmt.loc.end.line
   )
   if (!frames.some((f) => f.thrown)) {
