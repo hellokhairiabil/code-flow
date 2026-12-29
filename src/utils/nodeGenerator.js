@@ -3,7 +3,7 @@
  * Walks a Babel AST function declaration/expression and produces
  * an array of FlowCode node objects matching the schema.
  */
-import { defaultFunction, findFunctions } from './findFunctions'
+import { FUNCTION, children, defaultFunction, findFunctions } from './findFunctions'
 
 let nodeCounter = 0
 let deadDepth = 0 // >0 while walking code that can never run
@@ -317,13 +317,15 @@ function isBranchingStatement(stmt) {
     case 'ContinueStatement':
     case 'LabeledStatement':
       return true
-    case 'ExpressionStatement':
-      return stmt.expression.type === 'AwaitExpression'
-    case 'VariableDeclaration':
-      return stmt.declarations.some((d) => d.init?.type === 'AwaitExpression')
     default:
-      return false
+      return awaits(stmt)
   }
+}
+
+/** True when running this statement waits for something, wherever the `await` sits in it. */
+function awaits(n) {
+  if (n.type === 'AwaitExpression') return true
+  return !FUNCTION.test(n.type) && children(n).some(awaits) // a nested function runs later
 }
 
 function processBranchingStatement(stmt, rawCode, nodes) {
@@ -348,11 +350,8 @@ function processBranchingStatement(stmt, rawCode, nodes) {
       return processJump(stmt, rawCode, nodes)
     case 'LabeledStatement':
       return processLabeled(stmt, rawCode, nodes)
-    case 'ExpressionStatement':
-    case 'VariableDeclaration':
-      return processAwait(stmt, rawCode, nodes)
     default:
-      return { entry: null, exits: [] }
+      return processAwait(stmt, rawCode, nodes)
   }
 }
 

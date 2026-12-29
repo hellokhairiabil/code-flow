@@ -337,3 +337,23 @@ test('the check of a do loop is unreachable when the body always leaves', () => 
   expect(edgesFrom('break')).toEqual(['-done> after()'])
   expect(edgesFrom('while (xs.next())')).toEqual(['-repeat> if (xs)'])
 })
+
+test.each([
+  ['an assignment', 'total = await count(xs)'],
+  ['a cast', 'const user = (await load(xs)) as User'],
+  ['a longer expression', 'const { data } = (await load(xs)).body'],
+  ['an argument', 'save(await load(xs))'],
+])('an await inside %s gets its own node', (_, line) => {
+  const { nodes } = graph(`
+    const a = 1
+    ${line}
+    const b = 2`)
+  expect(nodes.map((n) => n.type)).toEqual(['entry', 'group', 'call', 'group'])
+})
+
+test('an await inside a nested function does not wait here', () => {
+  const { nodes } = graph(`
+    const load = async () => { await xs() }
+    button.onclick = async () => { await load() }`)
+  expect(nodes.map((n) => n.type)).toEqual(['entry', 'group'])
+})

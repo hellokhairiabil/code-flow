@@ -3,7 +3,17 @@
  * Lists every function in the code, so the reader can choose which one to draw.
  */
 
-const FUNCTION = /^(FunctionDeclaration|FunctionExpression|ArrowFunctionExpression|ObjectMethod|ClassMethod|ClassPrivateMethod)$/
+export const FUNCTION = /^(FunctionDeclaration|FunctionExpression|ArrowFunctionExpression|ObjectMethod|ClassMethod|ClassPrivateMethod)$/
+
+/** The AST nodes directly under `n`. */
+export function children(n) {
+  const found = []
+  for (const key in n) {
+    if (key === 'loc' || key === 'extra' || key.endsWith('Comments')) continue
+    for (const child of [n[key]].flat()) if (typeof child?.type === 'string') found.push(child)
+  }
+  return found
+}
 
 const join = (owner, name) => [owner, name].filter(Boolean).join('.')
 
@@ -60,12 +70,8 @@ export function findFunctions(ast) {
       name = ''
       top = false
     }
-    for (const key in n) {
-      if (key === 'loc' || key === 'extra' || key.endsWith('Comments')) continue
-      for (const child of [n[key]].flat()) {
-        if (typeof child?.type !== 'string') continue
-        visit(child, nameInside(n, child, name), top && !n.arguments?.includes(child))
-      }
+    for (const child of children(n)) {
+      visit(child, nameInside(n, child, name), top && !n.arguments?.includes(child))
     }
   }
   visit(ast.program, '', true)
