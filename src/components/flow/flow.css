@@ -69,9 +69,8 @@
 
 /* ── Edges ─────────────────────────────────────────────── */
 .cf-edge__glow { fill: none; stroke: var(--glow, #9db8ff); stroke-width: 6; opacity: .1; filter: blur(3px); }
-.cf-edge__core { fill: none; stroke: #c9d6ff; stroke-width: 1; opacity: .55; }
+.cf-edge__core { fill: none; stroke: #c9d6ff; stroke-width: 1; opacity: .8; }
 .cf-edge--error .cf-edge__core { stroke-dasharray: 4 4; }
-.cf-edge--unknown .cf-edge__core { stroke-dasharray: 2 4; opacity: .4; }
 .cf-edge__pulse, .cf-edge__tail {
   fill: none;
   stroke-linecap: round;

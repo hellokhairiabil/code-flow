@@ -6,7 +6,6 @@ import ReactFlow, {
   MiniMap,
   Handle,
   Position,
-  BaseEdge,
   EdgeLabelRenderer,
   useNodesState,
   useEdgesState,
@@ -169,7 +168,7 @@ function PulseEdge({ sourceX, sourceY, targetX, targetY, data, label }) {
   return (
     <g className={`cf-edge cf-edge--${data.edgeType || 'happy'}`}>
       <path d={path} className="cf-edge__glow" />
-      <BaseEdge path={path} className="cf-edge__core" />
+      <path d={path} className="cf-edge__core" />
       <path d={path} pathLength={1} className="cf-edge__tail" style={tailVars} />
       <path d={path} pathLength={1} className="cf-edge__pulse" style={vars} />
       {label && (
