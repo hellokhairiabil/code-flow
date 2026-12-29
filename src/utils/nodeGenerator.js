@@ -191,6 +191,14 @@ function makeNode(nodes, type, label, rawCode, start, end, codeEnd = end) {
   return id
 }
 
+function markUnreachable(nodes, id) {
+  getNode(nodes, id).warnings.push({
+    severity: 'warning',
+    code: 'unreachable',
+    message: 'Unreachable code: every path before this returns, throws, jumps away or loops forever.',
+  })
+}
+
 /**
  * Walk a list of statements.
  * Returns { entry, exits }:
@@ -212,11 +220,7 @@ function walkStatements(statements, rawCode, nodes) {
     } else if (exits.length === 0) {
       // No earlier path gets here: this code can never run.
       if (!unreachableMarked) {
-        getNode(nodes, block.entry).warnings.push({
-          severity: 'warning',
-          code: 'unreachable',
-          message: 'Unreachable code: every path before this returns, throws, jumps away or loops forever.',
-        })
+        markUnreachable(nodes, block.entry)
         unreachableMarked = true
       }
     } else {
@@ -274,7 +278,7 @@ function leave(nodes, exits, kind, label) {
     if (f.waiting) return true
     if (kind === 'throw') return f.thrown
     if (label) return f.labels?.includes(label)
-    return kind === 'continue' ? f.loopId : kind === 'break' && (f.loopId || f.isSwitch)
+    return kind === 'continue' ? f.continues : kind === 'break' && (f.continues || f.isSwitch)
   })
   // Code that never runs must not add a path into live code.
   if (!frame || (deadDepth > 0 && !frame.dead)) return
@@ -282,8 +286,8 @@ function leave(nodes, exits, kind, label) {
   if (kind === 'throw') exits = exits.map((e) => ({ ...e, label: 'error' }))
   if (kind === 'throw' && frame.thrown) frame.thrown.push(...exits)
   else if (frame.waiting) frame.waiting.push({ exits, kind, label })
-  else if (kind === 'continue') wire(nodes, exits.map((e) => ({ ...e, label: 'repeat' })), frame.loopId)
-  else frame.breaks.push(...exits.map((e) => ({ ...e, label: e.label || (frame.loopId ? 'done' : '') })))
+  else if (kind === 'continue') frame.continues.push(...exits)
+  else frame.breaks.push(...exits.map((e) => ({ ...e, label: e.label || (frame.continues ? 'done' : '') })))
 }
 
 /** A bare `{ … }` only limits the scope of variables, so its statements run in line with the rest. */
@@ -419,20 +423,28 @@ function processSwitch(stmt, rawCode, nodes) {
 }
 
 function processLoop(stmt, rawCode, nodes, labels = []) {
-  const id = makeNode(
-    nodes, 'loop', labelFromNode(stmt, rawCode), rawCode,
-    stmt.loc.start.line, stmt.loc.end.line,
-  )
-  const frame = { loopId: id, labels, breaks: [] }
-  const body = walkInside(frame, blockBody(stmt.body), rawCode, nodes)
-  if (body.entry) {
-    connect(nodes, id, body.entry, 'each')
-    // End of the body goes round again.
-    wire(nodes, body.exits.map((e) => ({ ...e, label: 'repeat' })), id)
-  }
+  const isDo = stmt.type === 'DoWhileStatement'
+  const label = isDo ? `while (${expressionText(stmt.test, rawCode)})`.slice(0, 40) : labelFromNode(stmt, rawCode)
+  const id = makeNode(nodes, 'loop', label, rawCode, stmt.loc.start.line, stmt.loc.end.line)
   const endless = isEndless(stmt)
   getNode(nodes, id).endless = endless
-  return { entry: id, exits: endless ? frame.breaks : [{ id, label: 'done' }, ...frame.breaks] }
+
+  const frame = { labels, breaks: [], continues: [] }
+  const body = walkInside(frame, blockBody(stmt.body), rawCode, nodes)
+  const round = [...body.exits, ...frame.continues] // paths that reach the end of an iteration
+  const exits = endless ? frame.breaks : [{ id, label: 'done' }, ...frame.breaks]
+  if (!body.entry) return { entry: id, exits }
+
+  if (!isDo) {
+    connect(nodes, id, body.entry, 'each')
+    wire(nodes, round.map((e) => ({ ...e, label: 'repeat' })), id)
+    return { entry: id, exits }
+  }
+  // A do loop starts with its body and only then reaches the check, if anything gets that far.
+  wire(nodes, round, id)
+  connect(nodes, id, body.entry, 'repeat')
+  if (round.length === 0) markUnreachable(nodes, id)
+  return { entry: body.entry, exits: round.length ? exits : frame.breaks }
 }
 
 /** `while (true)` and `for (;;)` never finish on their own. */

@@ -309,3 +309,31 @@ test('code after a loop that never ends is unreachable', () => {
     never()`)
   expect(nodes.at(-1).warnings.map((w) => w.code)).toEqual(['unreachable'])
 })
+
+test('a do loop runs its body before the check', () => {
+  const { edgesFrom } = graph(`
+    start()
+    do {
+      if (xs.skip)
+        continue
+      work()
+    } while (xs.next())
+    after()`)
+  expect(edgesFrom('start()')).toEqual(['-> if (xs.skip)'])
+  expect(edgesFrom('continue')).toEqual(['-> while (xs.next())'])
+  expect(edgesFrom('work()')).toEqual(['-> while (xs.next())'])
+  expect(edgesFrom('while (xs.next())')).toEqual(['-repeat> if (xs.skip)', '-done> after()'])
+})
+
+test('the check of a do loop is unreachable when the body always leaves', () => {
+  const { nodes, edgesFrom } = graph(`
+    do {
+      if (xs)
+        break
+      return 1
+    } while (xs.next())
+    after()`)
+  expect(nodes.find((n) => n.type === 'loop').warnings.map((w) => w.code)).toEqual(['unreachable'])
+  expect(edgesFrom('break')).toEqual(['-done> after()'])
+  expect(edgesFrom('while (xs.next())')).toEqual(['-repeat> if (xs)'])
+})
