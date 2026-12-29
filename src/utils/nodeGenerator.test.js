@@ -357,3 +357,13 @@ test('an await inside a nested function does not wait here', () => {
     button.onclick = async () => { await load() }`)
   expect(nodes.map((n) => n.type)).toEqual(['entry', 'group'])
 })
+
+test('code that can never run is flagged once and stays connected', () => {
+  const { nodes, edgesFrom } = graph(`
+    return 1
+    work()
+    if (xs)
+      more()`)
+  expect(nodes.filter((n) => n.warnings.some((w) => w.code === 'unreachable')).map((n) => n.label)).toEqual(['work()'])
+  expect(edgesFrom('work()')).toEqual(['-> if (xs)'])
+})

@@ -210,23 +210,20 @@ function markUnreachable(nodes, id) {
 function walkStatements(statements, rawCode, nodes) {
   let entry = null
   let exits = null // null = nothing emitted yet
+  let dead = false // no path got past an earlier statement, so the rest can never run
   let groupBuffer = []
-  let unreachableMarked = false
 
   function append(block) {
     if (!block.entry) return
     if (exits === null) {
       entry = block.entry
     } else if (exits.length === 0) {
-      // No earlier path gets here: this code can never run.
-      if (!unreachableMarked) {
-        markUnreachable(nodes, block.entry)
-        unreachableMarked = true
-      }
+      dead = true
+      markUnreachable(nodes, block.entry)
     } else {
       wire(nodes, exits, block.entry)
     }
-    exits = exits && exits.length === 0 ? [] : block.exits
+    exits = block.exits
   }
 
   function flushGroup() {
@@ -244,10 +241,10 @@ function walkStatements(statements, rawCode, nodes) {
   for (const stmt of statements.flatMap(inline)) {
     if (isBranchingStatement(stmt)) {
       flushGroup()
-      const dead = exits?.length === 0
-      if (dead) deadDepth++
+      const neverRuns = dead || exits?.length === 0
+      if (neverRuns) deadDepth++
       const block = processBranchingStatement(stmt, rawCode, nodes)
-      if (dead) deadDepth--
+      if (neverRuns) deadDepth--
       append(block)
     } else {
       groupBuffer.push(stmt)
@@ -255,7 +252,7 @@ function walkStatements(statements, rawCode, nodes) {
   }
   flushGroup()
 
-  return { entry, exits: exits ?? [] }
+  return { entry, exits: dead ? [] : exits ?? [] }
 }
 
 /** Walk statements with `frame` around them, so a path that leaves them early can find it. */
