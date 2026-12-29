@@ -91,3 +91,74 @@ test('a jump that can never run is flagged and adds no path', () => {
   expect(edgesFrom('break')).toEqual([])
   expect(nodes.find((n) => n.type === 'break').warnings.map((w) => w.code)).toEqual(['unreachable'])
 })
+
+test('every switch case is its own path', () => {
+  const { nodes, edgesFrom } = graph(`
+    switch (xs.kind) {
+      case 'a':
+      case 'b':
+        one()
+        break
+      case 'c': {
+        two()
+      }
+      default:
+        three()
+    }
+    after()`)
+  // 'a' and 'b' share a body, 'c' falls through to default, and a closing break needs no node.
+  expect(edgesFrom('switch (xs.kind) {')).toEqual(["-'a', 'b'> one()", "-'c'> two()", '-default> three()'])
+  expect(edgesFrom('one()')).toEqual(['-> after()'])
+  expect(edgesFrom('two()')).toEqual(['-> three()'])
+  expect(edgesFrom('three()')).toEqual(['-> after()'])
+  expect(nodes.some((n) => n.type === 'break')).toBe(false)
+})
+
+test('cases that do nothing go straight on, and so does a switch without default', () => {
+  const { edgesFrom } = graph(`
+    switch (xs) {
+      case 1:
+        return 1
+      case 2:
+        break
+      case 3:
+    }
+    after()`)
+  expect(edgesFrom('switch (xs) {')).toEqual(['-1> return 1', '-2, 3, no match> after()'])
+})
+
+test('inside a switch, break stops at the switch and continue reaches the loop', () => {
+  const { edgesFrom } = graph(`
+    for (const x of xs) {
+      switch (x.kind) {
+        case 1:
+          if (x.done)
+            break
+          work(x)
+          break
+        default:
+          continue
+      }
+      after(x)
+    }`)
+  expect(edgesFrom('break')).toEqual(['-> after(x)'])
+  expect(edgesFrom('work(x)')).toEqual(['-> after(x)'])
+  expect(edgesFrom('continue')).toEqual(['-repeat> for (const x of xs) {'])
+})
+
+test('a switch that returns in every case leaves no path open', () => {
+  const { nodes } = graph(`
+    switch (xs) {
+      case 1: return 'one'
+      default: return 'many'
+    }`)
+  expect(nodes[0].warnings).toEqual([])
+})
+
+test('statements in a bare block count like any other', () => {
+  const { nodes } = graph(`
+    {
+      return 1
+    };`)
+  expect(nodes.map((n) => n.type)).toEqual(['entry', 'return'])
+})

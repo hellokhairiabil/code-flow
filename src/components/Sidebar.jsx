@@ -11,6 +11,7 @@ hljs.registerLanguage('javascript', javascript)
 const NODE_COLORS = {
   entry:     'var(--glow)',
   condition: 'var(--warn)',
+  switch:    'var(--warn)',
   loop:      '#b9a3ff',
   break:     '#b9a3ff',
   continue:  '#b9a3ff',

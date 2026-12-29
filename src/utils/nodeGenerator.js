@@ -8,7 +8,7 @@ import { defaultFunction, findFunctions } from './findFunctions'
 let nodeCounter = 0
 let tryDepth = 0 // >0 while walking inside a try block
 let deadDepth = 0 // >0 while walking code that can never run
-let jumpTargets = [] // enclosing loops and labelled blocks, innermost last
+let jumpTargets = [] // enclosing loops, switches and labelled blocks, innermost last
 
 function nextId() {
   nodeCounter++
@@ -23,6 +23,14 @@ function codeLines(rawCode, start, end) {
 function labelFromNode(astNode, rawCode) {
   const line = codeLines(rawCode, astNode.loc.start.line, astNode.loc.start.line)
   return line.trim().slice(0, 40)
+}
+
+const cut = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+
+/** The code of one expression, or its first line when it spans several. */
+function expressionText({ loc: { start, end } }, rawCode) {
+  const line = rawCode.split('\n')[start.line - 1]
+  return line.slice(start.column, start.line === end.line ? end.column : undefined).trim()
 }
 
 /**
@@ -111,6 +119,8 @@ function describe(node, nodes) {
       const t = by('true'), f = by('false')
       return `Checks a condition. ${t ? `If true, goes to ${to(t)}.` : ''} ${f ? `Otherwise, goes to ${to(f)}.` : 'Otherwise, it moves on.'}`.trim()
     }
+    case 'switch':
+      return 'Compares one value with every case and follows the first that matches.'
     case 'loop': {
       const d = by('done')
       return `Repeats its body for each iteration${d ? `, then continues to ${to(d)}` : ''}.`
@@ -223,7 +233,7 @@ function walkStatements(statements, rawCode, nodes) {
     append({ entry: id, exits: [{ id, label: '' }] })
   }
 
-  for (const stmt of statements) {
+  for (const stmt of statements.flatMap(inline)) {
     if (isBranchingStatement(stmt)) {
       flushGroup()
       const dead = exits?.length === 0
@@ -240,6 +250,12 @@ function walkStatements(statements, rawCode, nodes) {
   return { entry, exits: exits ?? [] }
 }
 
+/** A bare `{ … }` only limits the scope of variables, so its statements run in line with the rest. */
+function inline(stmt) {
+  if (stmt.type === 'BlockStatement') return stmt.body.flatMap(inline)
+  return stmt.type === 'EmptyStatement' ? [] : [stmt]
+}
+
 /**
  * Returns true for AST nodes that get their own dedicated FlowCode node
  * (i.e., they cannot be grouped with siblings).
@@ -248,6 +264,7 @@ function isBranchingStatement(stmt) {
   if (!stmt) return false
   switch (stmt.type) {
     case 'IfStatement':
+    case 'SwitchStatement':
     case 'ForStatement':
     case 'WhileStatement':
     case 'ForOfStatement':
@@ -273,6 +290,8 @@ function processBranchingStatement(stmt, rawCode, nodes) {
   switch (stmt.type) {
     case 'IfStatement':
       return processIf(stmt, rawCode, nodes)
+    case 'SwitchStatement':
+      return processSwitch(stmt, rawCode, nodes)
     case 'ForStatement':
     case 'WhileStatement':
     case 'ForOfStatement':
@@ -324,6 +343,47 @@ function processIf(stmt, rawCode, nodes) {
   }
 }
 
+function processSwitch(stmt, rawCode, nodes) {
+  const id = makeNode(
+    nodes, 'switch', labelFromNode(stmt, rawCode), rawCode,
+    stmt.loc.start.line, stmt.loc.end.line,
+  )
+  const target = { loopId: null, isSwitch: true, labels: [], breaks: [] }
+  jumpTargets.push(target)
+
+  let tests = [] // cases waiting for a body: `case 1: case 2: …` share the next one
+  const idle = [] // cases that do nothing and go straight on
+  let falling = [] // open paths of the previous case, which fall into the next body
+  for (const c of stmt.cases) {
+    tests.push(c.test ? cut(expressionText(c.test, rawCode), 24) : 'default')
+    const statements = c.consequent.flatMap(inline)
+    const last = statements.at(-1)
+    // A closing `break` only marks the end of the case, so it gets no node of its own.
+    const closed = last?.type === 'BreakStatement' && !last.label
+    const body = walkStatements(closed ? statements.slice(0, -1) : statements, rawCode, nodes)
+    if (body.entry) {
+      connect(nodes, id, body.entry, cut(tests.join(', '), 32))
+      wire(nodes, falling, body.entry)
+      falling = body.exits
+    } else if (closed) {
+      idle.push(...tests)
+    } else {
+      continue
+    }
+    tests = []
+    if (closed) {
+      target.breaks.push(...falling)
+      falling = []
+    }
+  }
+  jumpTargets.pop()
+
+  idle.push(...tests)
+  if (stmt.cases.every((c) => c.test)) idle.push('no match')
+  const straight = idle.length ? [{ id, label: cut(idle.join(', '), 32) }] : []
+  return { entry: id, exits: [...falling, ...target.breaks, ...straight] }
+}
+
 function processLoop(stmt, rawCode, nodes, labels = []) {
   const id = makeNode(
     nodes, 'loop', labelFromNode(stmt, rawCode), rawCode,
@@ -368,7 +428,7 @@ function processJump(stmt, rawCode, nodes) {
   )
   // A jump that never runs must not add a path into live code.
   if (deadDepth === 0) {
-    const target = jumpTargets.findLast((t) => (name ? t.labels.includes(name) : t.loopId))
+    const target = jumpTargets.findLast((t) => (name ? t.labels.includes(name) : t.loopId || (isBreak && t.isSwitch)))
     if (isBreak) target.breaks.push({ id, label: target.loopId ? 'done' : '' })
     else connect(nodes, id, target.loopId, 'repeat')
   }
