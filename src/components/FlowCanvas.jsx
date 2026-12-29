@@ -269,7 +269,7 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
   const shownEdges = useMemo(() => edges.map((e) => (
     lit.edges.has(e.id) ? { ...e, className: 'is-lit', data: { ...e.data, lit: true } } : e
   )), [edges, lit])
-  // On a touch screen a tap must not count as hovering.
+  // On a touch screen a tap must not count as hovering, and a swipe that starts on a node must move the canvas.
   const mouse = useMemo(() => matchMedia('(hover: hover) and (pointer: fine)').matches, [])
 
   const onPaneClick = useCallback(() => { onDeselect?.() }, [onDeselect])
@@ -355,7 +355,7 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
         minZoom={0.2}
         maxZoom={MAX_ZOOM}
         attributionPosition="bottom-left"
-        nodesDraggable
+        nodesDraggable={mouse}
         nodesConnectable={false}
         edgesFocusable={false}
         elementsSelectable={false}
