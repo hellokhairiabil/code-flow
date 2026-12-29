@@ -24,6 +24,7 @@
   box-shadow: 0 0 0 1px rgba(157,184,255,.25), 0 0 22px rgba(157,184,255,.18);
   animation: none;
 }
+.react-flow__node:focus-visible { outline: 2px solid var(--glow, #9db8ff); outline-offset: 3px; border-radius: 10px; }
 .cf-node__head {
   display: flex;
   align-items: center;

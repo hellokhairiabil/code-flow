@@ -276,10 +276,20 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
     shownRef.current = view
   }, [view])
 
+  // React Flow lets nodes take the focus but does not open them, because they are not selectable there.
+  const onKeyDown = (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return
+    const id = e.target.closest('.react-flow__node')?.dataset.id
+    const node = id && flowNodes.find((n) => n.id === id)
+    if (!node) return
+    e.preventDefault()
+    onNodeSelect?.(node)
+  }
+
   const hasNodes = flowNodes?.length > 0
 
   return (
-    <div className="cf-canvas" ref={wrapRef}>
+    <div className="cf-canvas" ref={wrapRef} onKeyDown={onKeyDown}>
       {view && (
       <ReactFlow
         nodes={nodes}
@@ -299,6 +309,7 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
         attributionPosition="bottom-left"
         nodesDraggable
         nodesConnectable={false}
+        edgesFocusable={false}
         elementsSelectable={false}
         proOptions={{ hideAttribution: true }}
       >
