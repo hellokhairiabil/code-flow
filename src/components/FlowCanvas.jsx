@@ -196,8 +196,15 @@ const nodeTypes = { code: CodeNode }
 const edgeTypes = { pulse: PulseEdge }
 const BACK_ARROW = { type: MarkerType.ArrowClosed, color: '#c9d6ff', width: 20, height: 20 }
 
+const graphs = new WeakMap() // the wave mounts every graph twice, first behind it and then in front
+
 function toReactFlow(flowNodes) {
   if (!flowNodes?.length) return { rfNodes: [], rfEdges: [], lanes: {} }
+  if (!graphs.has(flowNodes)) graphs.set(flowNodes, buildGraph(flowNodes))
+  return graphs.get(flowNodes)
+}
+
+function buildGraph(flowNodes) {
   const { pos, lanes } = layoutNodes(flowNodes)
   const depth = computeDepths(flowNodes)
   const maxDepth = Math.max(0, ...Object.values(depth))
