@@ -110,7 +110,9 @@
   border: 1px solid var(--line, rgba(255,255,255,.07));
   border-radius: 8px;
   overflow: hidden;
+  cursor: grab;
 }
+.cf-canvas .react-flow__minimap:active { cursor: grabbing; }
 .cf-canvas .react-flow__attribution { background: transparent; color: var(--text-faint, #55555d); }
 .cf-canvas .react-flow__attribution a { color: var(--text-faint, #55555d); }
 

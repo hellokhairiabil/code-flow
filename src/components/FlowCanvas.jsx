@@ -305,6 +305,7 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
         <Background variant="dots" color="rgba(255,255,255,0.05)" gap={20} size={1} />
         {hasNodes && box.width >= NARROW && (
         <MiniMap
+          pannable
           nodeColor={(n) => NODE_COLORS[n.data?._flowNode?.type] || '#D1D5DB'}
           nodeStrokeWidth={0}
           nodeBorderRadius={4}
