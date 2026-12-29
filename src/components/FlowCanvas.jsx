@@ -34,10 +34,11 @@ const NODE_HEIGHT = 64
 const STEP = 0.6 // seconds a pulse takes to cross one edge (= 15% of cycle)
 
 // ── Layout ───────────────────────────────────────────────────
-function layoutNodes(flowNodes) {
+export function layoutNodes(flowNodes) {
   const g = new dagre.graphlib.Graph()
   g.setDefaultEdgeLabel(() => ({}))
-  g.setGraph({ rankdir: 'TB', marginx: 40, marginy: 40, ranksep: 110, nodesep: 90, acyclicer: 'greedy', ranker: 'network-simplex' })
+  // Keep dagre's default acyclicer: 'greedy' reverses the edge into a loop body and draws the body above its loop.
+  g.setGraph({ rankdir: 'TB', marginx: 40, marginy: 40, ranksep: 110, nodesep: 90, ranker: 'network-simplex' })
   flowNodes.forEach((n) => g.setNode(n.id, { width: NODE_WIDTH, height: NODE_HEIGHT }))
   flowNodes.forEach((n) => n.connections.forEach((c) => g.setEdge(n.id, c.target)))
   dagre.layout(g)
