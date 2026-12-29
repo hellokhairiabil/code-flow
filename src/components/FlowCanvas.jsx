@@ -5,6 +5,7 @@ import ReactFlow, {
   Background,
   MiniMap,
   Handle,
+  MarkerType,
   Position,
   EdgeLabelRenderer,
   useNodesState,
@@ -161,14 +162,14 @@ function CodeNode({ data }) {
 }
 
 // ── Custom edge: glow + core + travelling pulse ──────────────
-function PulseEdge({ sourceX, sourceY, targetX, targetY, data, label }) {
+function PulseEdge({ sourceX, sourceY, targetX, targetY, data, label, markerEnd }) {
   const { path, labelX, labelY } = routeEdge({ x: sourceX, y: sourceY }, { x: targetX, y: targetY }, data.lane)
   const vars = { '--cf-cycle': `${data.cycle}s`, '--cf-delay': `${data.delay}s` }
   const tailVars = { ...vars, '--cf-delay': `${data.delay + 0.05}s` }
   return (
     <g className={`cf-edge cf-edge--${data.edgeType || 'happy'}`}>
       <path d={path} className="cf-edge__glow" />
-      <path d={path} className="cf-edge__core" />
+      <path d={path} className="cf-edge__core" markerEnd={markerEnd} />
       <path d={path} pathLength={1} className="cf-edge__tail" style={tailVars} />
       <path d={path} pathLength={1} className="cf-edge__pulse" style={vars} />
       {label && (
@@ -184,6 +185,7 @@ function PulseEdge({ sourceX, sourceY, targetX, targetY, data, label }) {
 
 const nodeTypes = { code: CodeNode }
 const edgeTypes = { pulse: PulseEdge }
+const BACK_ARROW = { type: MarkerType.ArrowClosed, color: '#c9d6ff', width: 20, height: 20 }
 
 function toReactFlow(flowNodes) {
   if (!flowNodes?.length) return { rfNodes: [], rfEdges: [], lanes: {} }
@@ -211,6 +213,7 @@ function toReactFlow(flowNodes) {
         target: c.target,
         type: 'pulse',
         label: c.label || undefined,
+        markerEnd: pos[c.target].y < pos[n.id].y ? BACK_ARROW : undefined,
         data: { edgeType: c.edgeType, lane: lanes[`${n.id} ${c.target}`], cycle, delay: d(n.id) * step },
       })
     })
