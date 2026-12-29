@@ -3,6 +3,7 @@
  * Walks a Babel AST function declaration/expression and produces
  * an array of FlowCode node objects matching the schema.
  */
+import { defaultFunction, findFunctions } from './findFunctions'
 
 let nodeCounter = 0
 let tryDepth = 0 // >0 while walking inside a try block
@@ -33,73 +34,32 @@ function edgeTypeForTarget(targetType) {
   return 'unknown'
 }
 
+function paramName(p) {
+  switch (p.type) {
+    case 'AssignmentPattern': return paramName(p.left)
+    case 'RestElement': return `...${paramName(p.argument)}`
+    case 'ObjectPattern': return '{…}'
+    case 'ArrayPattern': return '[…]'
+    default: return p.name ?? '?'
+  }
+}
+
 /**
  * Main export: given a Babel AST and the original raw code string,
- * returns an array of FlowCode node objects.
+ * returns an array of FlowCode node objects for one of its functions.
  */
-export function generateNodes(ast, rawCode) {
+export function generateNodes(ast, rawCode, fn = defaultFunction(findFunctions(ast))) {
   nodeCounter = 0
+  if (!fn) return []
 
-  // Find the first function declaration or expression in the AST
-  const program = ast.program
-  let funcNode = null
-
-  for (const stmt of program.body) {
-    if (
-      stmt.type === 'FunctionDeclaration' ||
-      stmt.type === 'FunctionExpression' ||
-      stmt.type === 'ArrowFunctionExpression'
-    ) {
-      funcNode = stmt
-      break
-    }
-    // Also handle: const foo = async function(...) or const foo = () => ...
-    if (stmt.type === 'VariableDeclaration') {
-      for (const decl of stmt.declarations) {
-        if (
-          decl.init &&
-          (decl.init.type === 'FunctionExpression' ||
-            decl.init.type === 'ArrowFunctionExpression')
-        ) {
-          funcNode = decl.init
-          funcNode._name = decl.id.name
-          break
-        }
-      }
-      if (funcNode) break
-    }
-    // ExportDefaultDeclaration wrapping a function
-    if (
-      stmt.type === 'ExportDefaultDeclaration' &&
-      (stmt.declaration.type === 'FunctionDeclaration' ||
-        stmt.declaration.type === 'FunctionExpression')
-    ) {
-      funcNode = stmt.declaration
-      break
-    }
-  }
-
-  if (!funcNode) {
-    return []
-  }
-
+  const funcNode = fn.node
   const nodes = []
-  const pendingConnections = [] // { fromId, toId, label, edgeType }
 
   // ─── Entry node ─────────────────────────────────────────────
   const entryId = nextId()
-  const funcName =
-    funcNode.id?.name || funcNode._name || 'anonymous'
-  const params = (funcNode.params || [])
-    .map((p) => {
-      if (p.type === 'Identifier') return p.name
-      if (p.type === 'AssignmentPattern') return p.left.name
-      if (p.type === 'RestElement') return '...' + p.argument.name
-      return '?'
-    })
-    .join(', ')
+  const params = funcNode.params.map(paramName).join(', ')
   const asyncPrefix = funcNode.async ? 'async ' : ''
-  const entryLabel = `${asyncPrefix}${funcName}(${params})`.slice(0, 40)
+  const entryLabel = `${asyncPrefix}${fn.name}(${params})`.slice(0, 40)
 
   nodes.push({
     id: entryId,

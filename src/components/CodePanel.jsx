@@ -1,6 +1,7 @@
 import { useState, useRef } from 'react'
 import './panels.css'
 import { parseFunction } from '../utils/astParser'
+import { defaultFunction, findFunctions } from '../utils/findFunctions'
 import { generateNodes } from '../utils/nodeGenerator'
 import { generateLabels } from '../utils/aiLabeler'
 
@@ -24,10 +25,12 @@ export default function CodePanel({
 }) {
   const [code, setCode] = useState(PLACEHOLDER)
   const [error, setError] = useState(null)
+  // What the last run found. The picker hides once the code changes, because the list may no longer match.
+  const [drawn, setDrawn] = useState({ code: '', functions: [], picked: 0 })
 
   const visualizeRunRef = useRef(0)
 
-  async function handleVisualize() {
+  async function handleVisualize(choice) {
     const runId = ++visualizeRunRef.current
     setError(null)
 
@@ -42,14 +45,22 @@ export default function CodePanel({
     }
 
     try {
-      const rawNodes = generateNodes(ast, code)
+      const functions = findFunctions(ast)
 
-      if (rawNodes.length === 0) {
+      if (functions.length === 0) {
         setError(
-          'No function found. Make sure you paste a function declaration.'
+          'No function found. Paste a whole function, method or class.'
         )
         return
       }
+
+      // Without a new choice, stay on the same function while it is still there.
+      const index = choice ?? (code === drawn.code ? drawn.picked : -1)
+      const lastName = drawn.functions[drawn.picked]?.name
+      const fn = functions[index] ?? functions.find((f) => f.name === lastName) ?? defaultFunction(functions)
+      setDrawn({ code, functions, picked: functions.indexOf(fn) })
+
+      const rawNodes = generateNodes(ast, code, fn)
 
       // Immediate deterministic render
       onVisualize(rawNodes, code)
@@ -111,6 +122,26 @@ export default function CodePanel({
         />
       </div>
 
+      {/* Function picker */}
+      {drawn.code === code && drawn.functions.length > 1 && (
+        <div className="cf-cp-pick">
+          <div className="cf-cp-meta">
+            <label htmlFor="cf-function" className="cf-label">Function</label>
+            <span className="cf-label">{drawn.functions.length} found</span>
+          </div>
+          <select
+            id="cf-function"
+            className="cf-input cf-cp-select"
+            value={drawn.picked}
+            onChange={(e) => handleVisualize(Number(e.target.value))}
+          >
+            {drawn.functions.map((f, i) => (
+              <option key={i} value={i}>{`${f.name} (line ${f.line})`}</option>
+            ))}
+          </select>
+        </div>
+      )}
+
       {/* Error */}
       {error && (
         <div role="alert" className="cf-cp-error">
@@ -122,7 +153,7 @@ export default function CodePanel({
       <div className="cf-cp-actions">
         <button
           ref={visualizeButtonRef}
-          onClick={handleVisualize}
+          onClick={() => handleVisualize()}
           className="cf-btn cf-btn-primary cf-cp-visualize"
         >
           <span>Visualize flow</span>
