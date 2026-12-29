@@ -27,6 +27,7 @@ export const NODE_COLORS = {
   throw: '#EF4444',
   try: '#F97316',
   catch: '#F97316',
+  finally: '#F97316',
   group: '#D1D5DB',
 }
 

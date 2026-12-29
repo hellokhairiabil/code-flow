@@ -20,7 +20,8 @@ const NODE_COLORS = {
   throw:     'var(--danger)',
   try:       '#f0a070',
   catch:     '#f0a070',
-  group:     'var(--text-faint)',
+  finally:   '#f0a070',
+  group:    'var(--text-faint)',
 }
 
 

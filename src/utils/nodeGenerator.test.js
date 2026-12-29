@@ -188,3 +188,101 @@ test('only a try with a catch guards an await', () => {
   expect(codes('try {\n await a()\n } finally {\n done()\n }')).toEqual(['unhandled-await'])
   expect(codes('try {\n work()\n } catch (e) {\n await a()\n }')).toEqual(['unhandled-await'])
 })
+
+test('every way out of a try runs finally first and then goes where it was going', () => {
+  const { edgesFrom } = graph(`
+    for (const x of xs) {
+      try {
+        if (x.skip)
+          continue
+        if (x.last)
+          break
+        if (x.found)
+          return x
+        if (x.bad)
+          throw new Error(x)
+        work(x)
+      } finally {
+        close(x)
+      }
+      next(x)
+    }
+    after()`)
+  for (const label of ['continue', 'break', 'return x', 'work(x)']) expect(edgesFrom(label)).toEqual(['-> finally'])
+  expect(edgesFrom('throw new Error(x)')).toEqual(['-error> finally'])
+  expect(edgesFrom('close(x)').sort()).toEqual(['-> next(x)', '-done> after()', '-repeat> for (const x of xs) {'])
+})
+
+test('nothing follows finally when every path before it has returned or thrown', () => {
+  const { nodes, edgesFrom } = graph(`
+    try {
+      return load(xs)
+    } catch (e) {
+      throw e
+    } finally {
+      close()
+    }
+    never()`)
+  expect(edgesFrom('close()')).toEqual([])
+  expect(nodes.find((n) => n.label === 'never()').warnings.map((w) => w.code)).toEqual(['unreachable'])
+  expect(nodes[0].warnings).toEqual([])
+})
+
+test('an error passes through finally on its way to an outer catch', () => {
+  const { edgesFrom } = graph(`
+    try {
+      try {
+        work()
+      } finally {
+        close()
+      }
+    } catch (e) {
+      log(e)
+    }`)
+  expect(edgesFrom('close()')).toEqual(['-error> catch (e)'])
+})
+
+test('a return inside finally replaces the path that was on its way', () => {
+  const { edgesFrom } = graph(`
+    while (xs) {
+      try {
+        break
+      } finally {
+        return 1
+      }
+    }
+    after()`)
+  expect(edgesFrom('break')).toEqual(['-> finally'])
+  expect(edgesFrom('return 1')).toEqual([])
+})
+
+test('a jump that finally cancels does not turn up again further out', () => {
+  const { edgesFrom } = graph(`
+    while (xs) {
+      try {
+        try {
+          continue
+        } finally {
+          return 1
+        }
+      } finally {
+        close()
+      }
+    }`)
+  expect(edgesFrom('return 1')).toEqual(['-> finally'])
+  expect(edgesFrom('close()')).toEqual([])
+})
+
+test('code that can never run still has its own paths', () => {
+  const { edgesFrom } = graph(`
+    return 1
+    while (xs) {
+      try {
+        continue
+      } finally {
+        close()
+      }
+    }`)
+  expect(edgesFrom('continue')).toEqual(['-> finally'])
+  expect(edgesFrom('close()')).toEqual(['-repeat> while (xs) {'])
+})

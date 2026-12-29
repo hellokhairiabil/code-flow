@@ -131,14 +131,19 @@ function describe(node, nodes) {
       return 'Runs only when something in the try block throws. The error is available as the caught variable.'
     case 'call':
       return 'Waits for an async operation to finish before moving on. If it rejects, it throws here.'
+    case 'finally':
+      return 'Runs on every way out of the try block. A path that was already returning, throwing or jumping away still does that afterwards, the others move on.'
     case 'return':
-      return node.hasValue ? 'Ends the function and hands a value back to the caller.' : 'Ends the function without a value.'
+      return `Ends the function ${node.hasValue ? 'and hands a value back to the caller' : 'without a value'}${out[0] ? ', once finally has run' : ''}.`
     case 'throw':
-      return out[0] ? `Throws an error, which ${to(out[0])} handles.` : 'Throws an error to the caller and ends the function.'
+      if (!out[0]) return 'Throws an error to the caller and ends the function.'
+      return getNodeType(nodes, out[0].target) === 'finally'
+        ? 'Throws an error. Finally runs first, then the error goes on.'
+        : `Throws an error, which ${to(out[0])} handles.`
     case 'break':
       return `Jumps out early${out[0] ? ` and continues to ${to(out[0])}` : ''}, skipping whatever is left inside.`
     case 'continue':
-      return `Skips the rest of this iteration${out[0] ? ` and goes back to ${to(out[0])}` : ''}.`
+      return `Skips the rest of this iteration${out[0] ? ` and goes to ${to(out[0])}` : ''}.`
     case 'group':
       return 'Plain statements that run one after another with no branching.'
     default:
@@ -248,6 +253,38 @@ function walkStatements(statements, rawCode, nodes) {
   return { entry, exits: exits ?? [] }
 }
 
+/** Walk statements with `frame` around them, so a path that leaves them early can find it. */
+function walkInside(frame, statements, rawCode, nodes) {
+  frame.dead = deadDepth > 0
+  frames.push(frame)
+  const block = walkStatements(statements, rawCode, nodes)
+  frames.pop()
+  return block
+}
+
+/**
+ * Send paths that leave early (`kind` is return, throw, break or continue) to the innermost frame
+ * that stops them. `finally` stops every path until it has run, `catch` stops a throw, and loops,
+ * switches and labels stop the jumps meant for them. With nothing in the way, the path simply ends.
+ */
+function leave(nodes, exits, kind, label) {
+  if (exits.length === 0) return // a finally that returns or throws itself cancels what was on its way
+  const frame = frames.findLast((f) => {
+    if (f.waiting) return true
+    if (kind === 'throw') return f.thrown
+    if (label) return f.labels?.includes(label)
+    return kind === 'continue' ? f.loopId : kind === 'break' && (f.loopId || f.isSwitch)
+  })
+  // Code that never runs must not add a path into live code.
+  if (!frame || (deadDepth > 0 && !frame.dead)) return
+
+  if (kind === 'throw') exits = exits.map((e) => ({ ...e, label: 'error' }))
+  if (kind === 'throw' && frame.thrown) frame.thrown.push(...exits)
+  else if (frame.waiting) frame.waiting.push({ exits, kind, label })
+  else if (kind === 'continue') wire(nodes, exits.map((e) => ({ ...e, label: 'repeat' })), frame.loopId)
+  else frame.breaks.push(...exits.map((e) => ({ ...e, label: e.label || (frame.loopId ? 'done' : '') })))
+}
+
 /** A bare `{ … }` only limits the scope of variables, so its statements run in line with the rest. */
 function inline(stmt) {
   if (stmt.type === 'BlockStatement') return stmt.body.flatMap(inline)
@@ -346,8 +383,7 @@ function processSwitch(stmt, rawCode, nodes) {
     nodes, 'switch', labelFromNode(stmt, rawCode), rawCode,
     stmt.loc.start.line, stmt.loc.end.line,
   )
-  const frame = { isSwitch: true, labels: [], breaks: [] }
-  frames.push(frame)
+  const frame = { isSwitch: true, breaks: [] }
 
   let tests = [] // cases waiting for a body: `case 1: case 2: …` share the next one
   const idle = [] // cases that do nothing and go straight on
@@ -358,7 +394,7 @@ function processSwitch(stmt, rawCode, nodes) {
     const last = statements.at(-1)
     // A closing `break` only marks the end of the case, so it gets no node of its own.
     const closed = last?.type === 'BreakStatement' && !last.label
-    const body = walkStatements(closed ? statements.slice(0, -1) : statements, rawCode, nodes)
+    const body = walkInside(frame, closed ? statements.slice(0, -1) : statements, rawCode, nodes)
     if (body.entry) {
       connect(nodes, id, body.entry, cut(tests.join(', '), 32))
       wire(nodes, falling, body.entry)
@@ -374,7 +410,6 @@ function processSwitch(stmt, rawCode, nodes) {
       falling = []
     }
   }
-  frames.pop()
 
   idle.push(...tests)
   if (stmt.cases.every((c) => c.test)) idle.push('no match')
@@ -388,9 +423,7 @@ function processLoop(stmt, rawCode, nodes, labels = []) {
     stmt.loc.start.line, stmt.loc.end.line,
   )
   const frame = { loopId: id, labels, breaks: [] }
-  frames.push(frame)
-  const body = walkStatements(blockBody(stmt.body), rawCode, nodes)
-  frames.pop()
+  const body = walkInside(frame, blockBody(stmt.body), rawCode, nodes)
   if (body.entry) {
     connect(nodes, id, body.entry, 'each')
     // End of the body goes round again.
@@ -410,27 +443,19 @@ function processLabeled(stmt, rawCode, nodes) {
   if (/^(For|While|DoWhile)/.test(inner.type)) return processLoop(inner, rawCode, nodes, labels)
 
   const frame = { labels, breaks: [] }
-  frames.push(frame)
-  const body = walkStatements(blockBody(inner), rawCode, nodes)
-  frames.pop()
+  const body = walkInside(frame, blockBody(inner), rawCode, nodes)
   return { entry: body.entry, exits: [...body.exits, ...frame.breaks] }
 }
 
 function processJump(stmt, rawCode, nodes) {
-  const isBreak = stmt.type === 'BreakStatement'
+  const kind = stmt.type === 'BreakStatement' ? 'break' : 'continue'
   const name = stmt.label?.name
-  const keyword = isBreak ? 'break' : 'continue'
   const id = makeNode(
-    nodes, keyword, name ? `${keyword} ${name}`.slice(0, 40) : keyword, rawCode,
+    nodes, kind, name ? `${kind} ${name}`.slice(0, 40) : kind, rawCode,
     stmt.loc.start.line, stmt.loc.end.line,
   )
-  // A jump that never runs must not add a path into live code.
-  if (deadDepth === 0) {
-    const target = frames.findLast((f) => (name ? f.labels?.includes(name) : f.loopId || (isBreak && f.isSwitch)))
-    if (isBreak) target.breaks.push({ id, label: target.loopId ? 'done' : '' })
-    else connect(nodes, id, target.loopId, 'repeat')
-  }
-  return { entry: id, exits: [] } // ends the path here; the target picks it up
+  leave(nodes, [{ id, label: '' }], kind, name)
+  return { entry: id, exits: [] } // nothing continues to the next statement
 }
 
 function processTerminal(stmt, rawCode, nodes) {
@@ -440,34 +465,35 @@ function processTerminal(stmt, rawCode, nodes) {
     stmt.loc.start.line, stmt.loc.end.line
   )
   if (type === 'return') getNode(nodes, id).hasValue = !!stmt.argument
-  // A throw inside try is not the end: the closest try with a catch picks it up.
-  else if (deadDepth === 0) frames.findLast((f) => f.thrown)?.thrown.push({ id, label: 'error' })
-  return { entry: id, exits: [] } // ends the path
+  leave(nodes, [{ id, label: '' }], type)
+  return { entry: id, exits: [] } // nothing continues to the next statement
 }
 
 function processTry(stmt, rawCode, nodes) {
+  const { block, handler, finalizer } = stmt
   const tryId = makeNode(
     nodes, 'try', `try (${stmt.loc.start.line}–${stmt.loc.end.line})`, rawCode,
     stmt.loc.start.line, stmt.loc.end.line,
   )
 
-  const frame = stmt.handler ? { thrown: [] } : {}
-  frames.push(frame)
-  const tryBody = walkStatements(stmt.block.body, rawCode, nodes)
-  frames.pop()
+  const frame = { thrown: handler && [], waiting: finalizer && [] }
+  const tryBody = walkInside(frame, block.body, rawCode, nodes)
   let exits = tryBody.entry ? tryBody.exits : [{ id: tryId, label: '' }]
   if (tryBody.entry) connect(nodes, tryId, tryBody.entry, '')
+  let lastPart = tryId
 
-  if (stmt.handler) {
-    const param = stmt.handler.param?.name ?? ''
+  if (handler) {
+    const param = handler.param?.name ?? ''
     const catchId = makeNode(
       nodes, 'catch', `catch (${param})`.slice(0, 40), rawCode,
-      stmt.handler.loc.start.line, stmt.handler.loc.end.line,
+      handler.loc.start.line, handler.loc.end.line,
     )
     connect(nodes, tryId, catchId, 'error')
     wire(nodes, frame.thrown, catchId)
+    frame.thrown = null // an error inside catch is no longer caught here
+    lastPart = catchId
 
-    const catchBody = walkStatements(stmt.handler.body.body, rawCode, nodes)
+    const catchBody = walkInside(frame, handler.body.body, rawCode, nodes)
     if (!catchBody.entry) {
       getNode(nodes, catchId).warnings.push({
         severity: 'error',
@@ -479,15 +505,24 @@ function processTry(stmt, rawCode, nodes) {
     exits = [...exits, ...(catchBody.entry ? catchBody.exits : [{ id: catchId, label: '' }])]
   }
 
-  if (stmt.finalizer) {
-    const fin = walkStatements(stmt.finalizer.body, rawCode, nodes)
-    if (fin.entry) {
-      wire(nodes, exits, fin.entry)
-      exits = fin.exits
-    }
-  }
+  if (!finalizer) return { entry: tryId, exits }
 
-  return { entry: tryId, exits }
+  const finallyId = makeNode(
+    nodes, 'finally', 'finally', rawCode,
+    finalizer.loc.start.line, finalizer.loc.end.line,
+  )
+  // An uncaught error gets here too. When there is a catch, that is only drawn if nothing else leads here.
+  if (!handler || !(exits.length || frame.waiting.length)) {
+    frame.waiting.push({ exits: [{ id: lastPart, label: 'error' }], kind: 'throw' })
+  }
+  wire(nodes, [...exits, ...frame.waiting.flatMap((w) => w.exits)], finallyId)
+
+  const fin = walkStatements(finalizer.body, rawCode, nodes)
+  if (fin.entry) connect(nodes, finallyId, fin.entry, '')
+  const out = fin.entry ? fin.exits : [{ id: finallyId, label: '' }]
+  // Once finally is done, every path that was leaving carries on to where it was going.
+  for (const { kind, label } of frame.waiting) leave(nodes, out, kind, label)
+  return { entry: tryId, exits: exits.length ? out : [] }
 }
 
 function processAwait(stmt, rawCode, nodes) {
