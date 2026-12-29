@@ -14,6 +14,9 @@ const SYNTAXES = [
   ['typescript', 'decorators-legacy'],
 ]
 
+// Errors that only say the code was copied out of its class or function, not that it is broken.
+const OUT_OF_PLACE = ['IllegalReturn', 'SuperNotAllowed', 'UnexpectedSuper', 'InvalidPrivateFieldResolution']
+
 /**
  * Parse JavaScript or TypeScript, with or without JSX, into a Babel AST.
  * Returns { ast } on success or { error: "message" } on failure.
@@ -27,12 +30,14 @@ export function parseFunction(code) {
           sourceType: 'module',
           startLine,
           plugins,
-          errorRecovery: false,
+          errorRecovery: true, // collects errors in ast.errors where it can, instead of throwing
           attachComment: true,
           createParenthesizedExpressions: true,
           // Preserve location info
           ranges: true,
         })
+        const broken = ast.errors.find((err) => !OUT_OF_PLACE.includes(err.reasonCode))
+        if (broken) throw broken
         return { ast }
       } catch (err) {
         firstError ??= err

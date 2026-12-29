@@ -28,6 +28,19 @@ test.each([
   expect(entry.code).toBe(code)
 })
 
+test.each([
+  ['a returned function', 'return function (req) {\n  return req\n}'],
+  ['a hook with its return', 'return useEffect(() => {\n  load()\n}, [])'],
+  ['a constructor without its base class', 'constructor(props) {\n  super(props)\n}'],
+  ['a private field without its class', 'find(id) {\n  return this.#cache.get(id)\n}'],
+])('reads %s', (_, code) => {
+  expect(findFunctions(parseFunction(code).ast)).toHaveLength(1)
+})
+
+test('a loose `if` is not mistaken for a method called "if"', () => {
+  expect(findFunctions(parseFunction('if (user) {\n  return user.name\n}').ast)).toEqual([])
+})
+
 test('overloads and abstract methods are skipped, parameter properties are named', () => {
   const code = `
     function pick(a: string): string
