@@ -74,8 +74,11 @@
 }
 
 /* ── Edges ─────────────────────────────────────────────── */
-.cf-edge__glow { fill: none; stroke: var(--glow, #9db8ff); stroke-width: 6; opacity: .1; filter: blur(3px); }
-.cf-edge__core { fill: none; stroke: #c9d6ff; stroke-width: 1; opacity: .8; }
+/* Lines that end in the same place share their last stretch, so they are solid: see-through ones would add up. */
+.cf-edge { --line-color: #7d88ab; }
+.cf-edge--back { --line-color: #7c63c4; }
+.cf-edge__glow { fill: none; stroke: var(--line-color); stroke-width: 7; opacity: 0; }
+.cf-edge__core { fill: none; stroke: var(--line-color); stroke-width: 1.25; }
 .cf-edge--error .cf-edge__core { stroke-dasharray: 4 4; }
 .cf-edge__pulse, .cf-edge__tail {
   fill: none;
@@ -136,5 +139,4 @@
 
 @media (prefers-reduced-motion: reduce) {
   .cf-edge__pulse, .cf-edge__tail, .cf-node { animation: none; }
-  .cf-edge__glow { opacity: .16; }
 }

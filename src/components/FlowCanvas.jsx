@@ -12,8 +12,10 @@ import ReactFlow, {
   useEdgesState,
 } from 'reactflow'
 import 'reactflow/dist/style.css'
-import dagre from 'dagre'
+import { LABEL, NODE_HEIGHT, NODE_WIDTH, layoutNodes } from './flow/layoutFlow'
 import './flow/flow.css'
+
+export { layoutNodes }
 
 // ── Node type → accent colour (exported for Sidebar) ─────────
 export const NODE_COLORS = {
@@ -32,72 +34,59 @@ export const NODE_COLORS = {
   group: '#D1D5DB',
 }
 
-const NODE_WIDTH = 220
-const NODE_HEIGHT = 64
 const MAX_ZOOM = 2
 const READABLE_ZOOM = 0.6 // any smaller and node titles drop below 8px
 const START_ZOOM = 0.8 // for graphs that do not fit
 const NARROW = 520 // canvas width below which the minimap makes way for the graph
-const SIDE = 20 // how far a path going back up stays from the side of a node
+const CORNER = 10 // radius of a bend
 const STEP = 0.6 // seconds a pulse takes to cross one edge (= 15% of cycle)
 
-// ── Layout ───────────────────────────────────────────────────
-/** Where every node goes, and for every path its lane: the spot dagre keeps free for it in each row it passes. */
-export function layoutNodes(flowNodes) {
-  const g = new dagre.graphlib.Graph()
-  g.setDefaultEdgeLabel(() => ({}))
-  // Keep dagre's default acyclicer: 'greedy' reverses the edge into a loop body and draws the body above its loop.
-  g.setGraph({ rankdir: 'TB', marginx: 40, marginy: 40, ranksep: 64, nodesep: 48, ranker: 'network-simplex' })
-  flowNodes.forEach((n) => g.setNode(n.id, { width: NODE_WIDTH, height: NODE_HEIGHT }))
-  flowNodes.forEach((n) => n.connections.forEach((c) => g.setEdge(n.id, c.target)))
-  dagre.layout(g)
-  const pos = {}
-  flowNodes.forEach((n) => {
-    const p = g.node(n.id)
-    pos[n.id] = p ? { x: p.x - NODE_WIDTH / 2, y: p.y - NODE_HEIGHT / 2 } : { x: 0, y: 0 }
-  })
-  const rows = new Set(g.nodes().map((id) => g.node(id).y))
-  const lanes = {}
-  g.edges().forEach((e) => {
-    lanes[`${e.v} ${e.w}`] = g.edge(e).points.slice(1, -1).filter((p) => rows.has(p.y))
-  })
-  return { pos, lanes }
-}
-
-/** Leaves `a` and arrives at `b` vertically. */
-function bend(a, b) {
-  const middle = (a.y + b.y) / 2
-  return `C${a.x},${middle} ${b.x},${middle} ${b.x},${b.y}`
-}
-
+// ── Lines ────────────────────────────────────────────────────
 /**
- * The line from the bottom of one node to the top of another, through its lane, so it never runs behind a node.
- * A path back up to a loop uses the sides of both nodes, which sets it apart from the paths going down.
+ * The line between two nodes, through the corners the layout chose, with round bends.
+ * `from` is the bottom of the first node and `to` the top of the second. Dragging a node moves them, and the ends follow.
  */
 export function routeEdge(from, to, lane = []) {
-  const up = to.y < from.y
-  const ahead = up ? -NODE_HEIGHT / 2 : NODE_HEIGHT / 2
-  const rows = lane.filter((p) => (p.y > from.y) !== (p.y > to.y)) // dragging a node can take it past a row
-  let start = `M${from.x},${from.y}`
-  let end = ''
-  if (up) {
-    const leave = rows[0]?.x > from.x ? 1 : -1
-    const enter = rows.at(-1)?.x > to.x ? 1 : -1
-    const a = { x: from.x + leave * (NODE_WIDTH / 2 + SIDE), y: from.y + ahead }
-    const b = { x: to.x + enter * (NODE_WIDTH / 2 + SIDE), y: to.y - ahead }
-    start = `M${from.x + leave * NODE_WIDTH / 2},${a.y} C${a.x},${a.y} ${a.x},${a.y} ${a.x},${a.y + ahead}`
-    end = `C${b.x},${b.y} ${b.x},${b.y} ${to.x + enter * NODE_WIDTH / 2},${b.y}`
-    from = { x: a.x, y: a.y + ahead }
-    to = { x: b.x, y: b.y - ahead }
+  const points = lane.map((p) => ({ ...p }))
+  if (points.length < 2) points.splice(0, points.length, from, to)
+  const second = points[1]
+  const last = points.at(-1)
+  const beside = lane.length > 1 && lane[0].y === lane[1].y // leaves from the side of its node
+  const back = last.y === points.at(-2).y && last.x > points.at(-2).x // arrives at the side
+  const top = to.y + NODE_HEIGHT / 2
+  points[0] = beside ? { x: from.x - NODE_WIDTH / 2, y: from.y - NODE_HEIGHT / 2 } : { ...from }
+  points[points.length - 1] = back ? { x: to.x - NODE_WIDTH / 2, y: top } : { ...to }
+  if (points.length === 2 && from.x !== to.x) {
+    const middle = (from.y + to.y) / 2
+    points.splice(1, 0, { x: from.x, y: middle }, { x: to.x, y: middle })
+  } else if (points.length > 2) {
+    if (beside) second.y = points[0].y
+    else second.x = from.x
+    if (back) points.at(-2).y = top
+    else points.at(-2).x = to.x
   }
-  const stops = [from, ...rows.flatMap((p) => [{ x: p.x, y: p.y - ahead }, { x: p.x, y: p.y + ahead }]), to]
-  const [a, b] = stops
-  return {
-    path: [start, ...stops.slice(1).map((stop, i) => bend(stops[i], stop)), end].join(' ').trim(),
-    // On the first bend, where paths from the same node have parted but the next row has not begun.
-    labelX: a.x + (b.x - a.x) * 0.78,
-    labelY: a.y + (b.y - a.y) * 0.66,
+  return { path: rounded(points), ...labelSpots(points, back) }
+}
+
+function rounded(points) {
+  let path = `M${points[0].x},${points[0].y}`
+  for (let i = 1; i < points.length - 1; i++) {
+    const [a, b, c] = [points[i - 1], points[i], points[i + 1]]
+    const before = Math.hypot(b.x - a.x, b.y - a.y)
+    const after = Math.hypot(c.x - b.x, c.y - b.y)
+    const r = Math.min(CORNER, before / 2, after / 2)
+    if (!r) continue
+    path += ` L${b.x + (a.x - b.x) * r / before},${b.y + (a.y - b.y) * r / before}`
+    path += ` Q${b.x},${b.y} ${b.x + (c.x - b.x) * r / after},${b.y + (c.y - b.y) * r / after}`
   }
+  return `${path} L${points.at(-1).x},${points.at(-1).y}`
+}
+
+/** Below the split, where every path has a column of its own. Paths back to a loop can also share one label, near the loop. */
+function labelSpots(points, back) {
+  const y = points[0].y + LABEL
+  const split = points.length > 2 && points[1].y < y ? points[2].x : points[0].x
+  return { labelX: split, labelY: y, shared: back && { x: points.at(-2).x, y: points.at(-1).y + LABEL } }
 }
 
 /** The whole graph while its text stays readable, otherwise the start of the function at a normal size. */
@@ -158,32 +147,33 @@ function CodeNode({ data }) {
       className={`cf-node${data.selected ? ' is-selected' : ''}`}
       style={{ '--cf-cycle': `${data.cycle}s`, '--cf-delay': `${data.delay}s` }}
     >
-      <Handle type="target" position={Position.Top} isConnectable={false} />
+      {data.entered && <Handle type="target" position={Position.Top} isConnectable={false} />}
       <div className="cf-node__head">
         <span className="cf-node__dot" style={{ color: NODE_COLORS[n.type] || '#D1D5DB' }} />
         <span className="cf-node__type">{n.type}</span>
         {meta && <span className="cf-node__meta">{meta}</span>}
       </div>
       <div className="cf-node__title">{n.label}</div>
-      <Handle type="source" position={Position.Bottom} isConnectable={false} />
+      {n.connections.length > 0 && <Handle type="source" position={Position.Bottom} isConnectable={false} />}
     </div>
   )
 }
 
 // ── Custom edge: glow + core + travelling pulse ──────────────
 function PulseEdge({ sourceX, sourceY, targetX, targetY, data, label, markerEnd }) {
-  const { path, labelX, labelY } = routeEdge({ x: sourceX, y: sourceY }, { x: targetX, y: targetY }, data.lane)
+  const { path, labelX, labelY, shared } = routeEdge({ x: sourceX, y: sourceY }, { x: targetX, y: targetY }, data.lane)
+  const spot = data.sharesLabel ? shared : { x: labelX, y: labelY }
   const vars = { '--cf-cycle': `${data.cycle}s`, '--cf-delay': `${data.delay}s` }
   const tailVars = { ...vars, '--cf-delay': `${data.delay + 0.05}s` }
   return (
-    <g className={`cf-edge cf-edge--${data.edgeType || 'happy'}`}>
+    <g className={`cf-edge cf-edge--${data.edgeType || 'happy'}${data.back ? ' cf-edge--back' : ''}`}>
       <path d={path} className="cf-edge__glow" />
       <path d={path} className="cf-edge__core" markerEnd={markerEnd} />
       <path d={path} pathLength={1} className="cf-edge__tail" style={tailVars} />
       <path d={path} pathLength={1} className="cf-edge__pulse" style={vars} />
       {label && (
         <EdgeLabelRenderer>
-          <div className="cf-edge__label" style={{ transform: `translate(-50%,-50%) translate(${labelX}px,${labelY}px)` }}>
+          <div className="cf-edge__label" style={{ transform: `translate(-50%,-50%) translate(${spot.x}px,${spot.y}px)` }}>
             {label}
           </div>
         </EdgeLabelRenderer>
@@ -194,11 +184,12 @@ function PulseEdge({ sourceX, sourceY, targetX, targetY, data, label, markerEnd 
 
 const nodeTypes = { code: CodeNode }
 const edgeTypes = { pulse: PulseEdge }
-const BACK_ARROW = { type: MarkerType.ArrowClosed, color: '#c9d6ff', width: 20, height: 20 }
+const BACK_ARROW = { type: MarkerType.ArrowClosed, color: '#a78bfa', width: 16, height: 16 }
 
 const graphs = new WeakMap() // the wave mounts every graph twice, first behind it and then in front
 
-function toReactFlow(flowNodes) {
+/** The nodes and edges to draw. */
+export function toReactFlow(flowNodes) {
   if (!flowNodes?.length) return { rfNodes: [], rfEdges: [], lanes: {} }
   if (!graphs.has(flowNodes)) graphs.set(flowNodes, buildGraph(flowNodes))
   return graphs.get(flowNodes)
@@ -213,24 +204,32 @@ function buildGraph(flowNodes) {
   const step = cycle * 0.15
   const d = (id) => depth[id] ?? maxDepth + 1
 
+  const entered = new Set(flowNodes.flatMap((n) => n.connections.map((c) => c.target)))
   const rfNodes = flowNodes.map((n) => ({
     id: n.id,
     type: 'code',
     position: pos[n.id],
-    data: { _flowNode: n, cycle, delay: d(n.id) * step, selected: false },
+    data: { _flowNode: n, cycle, delay: d(n.id) * step, selected: false, entered: entered.has(n.id) },
   }))
 
   const rfEdges = []
+  const labelled = new Set() // loops whose way back has its label
   flowNodes.forEach((n) => {
     n.connections.forEach((c, i) => {
+      const lane = lanes[`${n.id} ${c.target}`]
+      const back = pos[c.target].y < pos[n.id].y
+      // Where paths split, each one needs its label. All others to the same loop end in one line, so one label does.
+      const sharesLabel = back && (n.connections.length === 1 || lane?.[0].y === lane?.[1].y)
+      const label = sharesLabel && labelled.has(c.target) ? undefined : c.label || undefined
+      if (sharesLabel) labelled.add(c.target)
       rfEdges.push({
         id: `e_${n.id}_${c.target}_${i}`,
         source: n.id,
         target: c.target,
         type: 'pulse',
-        label: c.label || undefined,
-        markerEnd: pos[c.target].y < pos[n.id].y ? BACK_ARROW : undefined,
-        data: { edgeType: c.edgeType, lane: lanes[`${n.id} ${c.target}`], cycle, delay: d(n.id) * step },
+        label,
+        markerEnd: back ? BACK_ARROW : undefined,
+        data: { edgeType: c.edgeType, lane, back, sharesLabel, cycle, delay: d(n.id) * step },
       })
     })
   })

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parseFunction } from '../utils/astParser'
 import { generateNodes } from '../utils/nodeGenerator'
-import { firstView, layoutNodes, routeEdge, viewWith } from './FlowCanvas'
+import { firstView, layoutNodes, routeEdge, toReactFlow, viewWith } from './FlowCanvas'
 
 test('loops read top to bottom: only "repeat" edges point up', () => {
   const code = `function f(rows) {
@@ -38,36 +38,51 @@ describe('paths', () => {
     'try { if (a) return b; await c() } catch (e) { d(); throw e } finally { f() } g()',
     'while (true) { if (a) return b; if (c) { d() } e() }',
     'return a; for (const b of c) { d() }',
+    'for (const a of b) { for (const c of a) { if (d) continue; if (e) return f; g() } } h()',
+    'for (const a of b) { if (c) { if (d) continue; e() } else if (f) { g() } else { return h } } i()',
+    'do { a(); if (b) continue; c() } while (d); e(); if (f) { g() } h()',
+    'do { a(); break } while (b); c()',
+    'do { if (a) { b(); continue } return c } while (d); e()',
+    'if (a) { return b; c() } else { while (true) { d() } e() } f()',
+    'for (const a of b) { try { if (c) continue; if (d) break; e() } catch (f) { if (g) return h; i() } finally { j() } } k()',
   ]
 
   /** What the canvas draws for a function body: a box per node, and per path the points along its line. */
   function draw(body) {
     const code = `async function f() { ${body} }`
     const nodes = generateNodes(parseFunction(code).ast, code)
-    const { pos, lanes } = layoutNodes(nodes)
-    const boxes = nodes.map((n) => ({ id: n.id, left: pos[n.id].x, top: pos[n.id].y, right: pos[n.id].x + 220, bottom: pos[n.id].y + 64 }))
+    const { rfNodes, rfEdges } = toReactFlow(nodes)
+    const boxes = rfNodes.map(({ id, position: { x, y } }) => ({ id, left: x, top: y, right: x + 220, bottom: y + 64 }))
     const box = Object.fromEntries(boxes.map((b) => [b.id, b]))
-    const paths = nodes.flatMap((n) => n.connections.map((c) => {
-      const start = { x: box[n.id].left + 110, y: box[n.id].bottom }
-      const end = { x: box[c.target].left + 110, y: box[c.target].top }
-      const { path, labelX, labelY } = routeEdge(start, end, lanes[`${n.id} ${c.target}`])
-      const half = c.label.length * 3 + 6
-      const label = c.label && { left: labelX - half, top: labelY - 9, right: labelX + half, bottom: labelY + 9 }
-      return { name: `${n.label} -${c.label}-> ${nodes.find((o) => o.id === c.target).label}`, from: box[n.id], to: box[c.target], points: pointsOn(path), label }
-    }))
+    const name = Object.fromEntries(nodes.map((n) => [n.id, n.label]))
+    const paths = rfEdges.map(({ source, target, label: text, data }) => {
+      const start = { x: box[source].left + 110, y: box[source].bottom }
+      const end = { x: box[target].left + 110, y: box[target].top }
+      const { path, labelX, labelY, shared } = routeEdge(start, end, data.lane)
+      const spot = data.sharesLabel ? shared : { x: labelX, y: labelY }
+      const half = (text?.length ?? 0) * 3 + 6
+      const label = text && { left: spot.x - half, top: spot.y - 9, right: spot.x + half, bottom: spot.y + 9 }
+      return { name: `${name[source]} -${text}-> ${name[target]}`, from: box[source], to: box[target], points: pointsOn(path), label, shared: data.sharesLabel }
+    })
     return { boxes, paths }
   }
 
-  /** Points along an SVG path that is made of cubic curves. */
+  /** Points along an SVG path that is made of straight lines and quadratic bends, at most 4px apart. */
   function pointsOn(path) {
-    const [[x, y], ...curves] = path.slice(1).split('C').map((part) => part.trim().split(/[\s,]+/).map(Number))
-    let from = [x, y]
-    return curves.flatMap(([ax, ay, bx, by, ...to]) => {
-      const at = (t, i, a, b) => from[i] * (1 - t) ** 3 + 3 * a * t * (1 - t) ** 2 + 3 * b * t * t * (1 - t) + to[i] * t ** 3
-      const points = Array.from({ length: 21 }, (_, i) => ({ x: at(i / 20, 0, ax, bx), y: at(i / 20, 1, ay, by) }))
-      from = to
-      return points
-    })
+    const points = []
+    for (const [, command, rest] of path.matchAll(/([MLQ])([^MLQ]+)/g)) {
+      const numbers = rest.trim().split(/[\s,]+/).map(Number)
+      const to = { x: numbers.at(-2), y: numbers.at(-1) }
+      const from = points.at(-1) ?? to
+      const via = command === 'Q' ? { x: numbers[0], y: numbers[1] } : { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 }
+      const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 4))
+      for (let i = command === 'M' ? steps : 1; i <= steps; i++) {
+        const t = i / steps
+        const at = (k) => from[k] * (1 - t) ** 2 + 2 * via[k] * t * (1 - t) + to[k] * t ** 2
+        points.push({ x: at('x'), y: at('y') })
+      }
+    }
+    return points
   }
 
   const inside = (p, box) => p.x > box.left + 1 && p.x < box.right - 1 && p.y > box.top + 1 && p.y < box.bottom - 1
@@ -90,28 +105,62 @@ describe('paths', () => {
     }
   })
 
-  test('go back up along the side, so a return to a loop never looks like a way down', () => {
+  test('go back into a loop from its left side, so a return never looks like a way down', () => {
     for (const body of samples) {
-      for (const { from, to, points } of draw(body).paths.filter((p) => p.to.top < p.from.top)) {
-        for (const [point, box] of [[points[0], from], [points.at(-1), to]]) {
-          expect(Math.min(Math.abs(point.x - box.left), Math.abs(point.x - box.right))).toBeCloseTo(0)
-          expect(point.y).toBeCloseTo((box.top + box.bottom) / 2)
-        }
+      for (const { to, points } of draw(body).paths.filter((p) => p.to.top < p.from.top)) {
+        expect(points.at(-1).x).toBeCloseTo(to.left)
+        expect(points.at(-1).y).toBeCloseTo((to.top + to.bottom) / 2)
       }
     }
   })
 
-  test('carry their label close to where they start, clear of nodes and of other labels', () => {
+  test('only share a stretch when they leave from or lead to the same node', () => {
+    for (const body of samples) {
+      const { paths } = draw(body)
+      const together = []
+      for (const [i, a] of paths.entries()) {
+        for (const b of paths.slice(i + 1)) {
+          if (a.from === b.from || a.to === b.to) continue
+          const near = a.points.filter((p) => b.points.some((q) => Math.hypot(p.x - q.x, p.y - q.y) < 5)).length
+          if (near * 4 > 16) together.push([a.name, b.name]) // a crossing is shorter than that
+        }
+      }
+      expect({ body, together }).toEqual({ body, together: [] })
+    }
+  })
+
+  test('do not cross in nested branches and loops', () => {
+    const nested = samples.filter((body) => !/break|try/.test(body))
+    const side = (a, b, c) => Math.sign((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x))
+    const crosses = ([a, b], [c, d]) => side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0
+    const parts = ({ points }) => points.slice(1).map((p, i) => [points[i], p])
+    for (const body of nested) {
+      const { paths } = draw(body)
+      const crossing = paths.flatMap((a, i) => paths.slice(i + 1)
+        .filter((b) => a.from !== b.from && a.to !== b.to && parts(a).some((p) => parts(b).some((q) => crosses(p, q))))
+        .map((b) => [a.name, b.name]))
+      expect({ body, crossing }).toEqual({ body, crossing: [] })
+    }
+  })
+
+  test('carry their label close to where they start or to their loop, clear of nodes and of other labels', () => {
     for (const body of samples) {
       const { boxes, paths } = draw(body)
       const labels = paths.filter((p) => p.label)
       for (const p of labels) {
-        const gap = Math.max(p.label.top - p.from.bottom, p.from.top - p.label.bottom)
-        expect({ name: p.name, near: gap >= 0 && gap < 64 }).toEqual({ name: p.name, near: true })
+        const gap = p.shared ? p.label.top - p.to.top : p.label.top - p.from.bottom
+        expect({ name: p.name, near: gap >= 0 && gap < 80 }).toEqual({ name: p.name, near: true })
         expect({ name: p.name, on: boxes.filter((b) => overlap(p.label, b)).length }).toEqual({ name: p.name, on: 0 })
         expect({ name: p.name, on: labels.filter((o) => o !== p && overlap(p.label, o.label)).map((o) => o.name) }).toEqual({ name: p.name, on: [] })
       }
     }
+  })
+
+  test('follow a node that is dragged', () => {
+    const lane = [{ x: 0, y: 64 }, { x: 0, y: 94 }, { x: 268, y: 94 }, { x: 268, y: 144 }]
+    const points = pointsOn(routeEdge({ x: 50, y: 80 }, { x: 300, y: 200 }, lane).path)
+    expect(points[0]).toEqual({ x: 50, y: 80 })
+    expect(points.at(-1)).toEqual({ x: 300, y: 200 })
   })
 })
 

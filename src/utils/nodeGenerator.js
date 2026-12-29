@@ -212,7 +212,9 @@ function makeNode(nodes, type, label, rawCode, start, end, codeEnd = end) {
   return id
 }
 
-function markUnreachable(nodes, id) {
+/** `after` is where the code before it starts. No path leads here, so the drawing needs to know where it belongs. */
+function markUnreachable(nodes, id, after) {
+  getNode(nodes, id).after = after
   getNode(nodes, id).warnings.push({
     severity: 'warning',
     code: 'unreachable',
@@ -231,6 +233,7 @@ function markUnreachable(nodes, id) {
 function walkStatements(statements, rawCode, nodes) {
   let entry = null
   let exits = null // null = nothing emitted yet
+  let last = null // the first node of the statement before
   let dead = false // no path got past an earlier statement, so the rest can never run
   let groupBuffer = []
 
@@ -240,11 +243,12 @@ function walkStatements(statements, rawCode, nodes) {
       entry = block.entry
     } else if (exits.length === 0) {
       dead = true
-      markUnreachable(nodes, block.entry)
+      markUnreachable(nodes, block.entry, last)
     } else {
       wire(nodes, exits, block.entry)
     }
     exits = block.exits
+    last = block.entry
   }
 
   function flushGroup() {
@@ -463,7 +467,7 @@ function processLoop(stmt, rawCode, nodes, labels = []) {
   // A do loop starts with its body and only then reaches the check, if anything gets that far.
   wire(nodes, round, id)
   connect(nodes, id, body.entry, 'repeat')
-  if (round.length === 0) markUnreachable(nodes, id)
+  if (round.length === 0) markUnreachable(nodes, id, body.entry)
   return { entry: body.entry, exits: round.length ? exits : frame.breaks }
 }
 
