@@ -50,6 +50,7 @@ function CodeBlock({ code }) {
 // ── Connections ───────────────────────────────────────────────
 // Colour by what the path means, not by an internal edge type.
 const PATH_COLORS = {
+  __proto__: null,
   true:   'var(--ok)',
   false:  'var(--warn)',
   error:  'var(--danger)',
@@ -58,6 +59,7 @@ const PATH_COLORS = {
   done:   'var(--text-dim)',
 }
 const PATH_TEXT = {
+  __proto__: null,
   '':     'next',
   each:   'each item',
   repeat: 'loop back',
@@ -69,11 +71,12 @@ function lines(n) {
 }
 
 function ConnRow({ label, node, onSelect }) {
-  const c = PATH_COLORS[label] || 'var(--text-faint)'
+  const c = PATH_COLORS[label] || 'var(--text-dim)'
   const tc = NODE_COLORS[node.type] || 'var(--text-dim)'
+  const isCase = !(label in PATH_COLORS || label in PATH_TEXT) // code of a `case`, so its capitals matter
   return (
     <button type="button" className="cf-sb-conn cf-sb-conn-btn" onClick={() => onSelect?.(node)} title={node.label}>
-      <span className="cf-sb-path" style={{ color: c, borderColor: c }}>{PATH_TEXT[label] ?? label}</span>
+      <span className={`cf-sb-path${isCase ? ' is-case' : ''}`} style={{ color: c, borderColor: c }}>{PATH_TEXT[label] ?? label}</span>
       <span style={{ width: 6, height: 6, borderRadius: 2, background: tc, flexShrink: 0 }} />
       <span className="cf-sb-conn-label">{node.label}</span>
       <span className="cf-sb-conn-target">{lines(node)}</span>
