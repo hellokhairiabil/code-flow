@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parseFunction } from '../utils/astParser'
 import { generateNodes } from '../utils/nodeGenerator'
-import { firstView, layoutNodes, routeEdge } from './FlowCanvas'
+import { firstView, layoutNodes, routeEdge, viewWith } from './FlowCanvas'
 
 test('loops read top to bottom: only "repeat" edges point up', () => {
   const code = `function f(rows) {
@@ -148,5 +148,23 @@ describe('the first view', () => {
 
   test('copes with an empty canvas', () => {
     expect(firstView(graph([]), box)).toEqual({ x: 0, y: 0, zoom: 1 })
+  })
+})
+
+describe('a node that is opened from elsewhere', () => {
+  const box = { width: 640, height: 700 }
+  const view = { x: 0, y: 0, zoom: 0.8 }
+
+  test('leaves the view alone while the node is in sight', () => {
+    expect(viewWith({ x: 40, y: 40 }, view, box)).toBe(view)
+  })
+
+  test('is brought to the middle of the canvas when it is out of sight', () => {
+    for (const node of [{ x: 40, y: 2000 }, { x: 700, y: 40 }, { x: -100, y: 40 }]) {
+      const { x, y, zoom } = viewWith(node, view, box)
+      expect(zoom).toBe(0.8)
+      expect((node.x + 110) * zoom + x).toBeCloseTo(320)
+      expect((node.y + 32) * zoom + y).toBeCloseTo(350)
+    }
   })
 })

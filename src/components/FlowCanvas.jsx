@@ -118,6 +118,15 @@ export function firstView({ rfNodes, lanes }, { width, height }) {
   }
 }
 
+/** A view that shows the node at `position`: the current one while it is in sight, otherwise centred on the node. */
+export function viewWith({ x, y }, view, { width, height }) {
+  const { zoom } = view
+  const left = x * zoom + view.x
+  const top = y * zoom + view.y
+  if (left >= 0 && top >= 0 && left + NODE_WIDTH * zoom <= width && top + NODE_HEIGHT * zoom <= height) return view
+  return { x: width / 2 - (x + NODE_WIDTH / 2) * zoom, y: height / 2 - (y + NODE_HEIGHT / 2) * zoom, zoom }
+}
+
 // BFS depth from entry node(s) — drives pulse/arrival timing
 function computeDepths(flowNodes) {
   const depth = {}
@@ -276,6 +285,23 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
     shownRef.current = view
   }, [view])
 
+  // The inspector and the Tab key can both land on a node that is out of sight.
+  const reveal = (id) => {
+    const node = rfRef.current?.getNode(id)
+    if (!node) return
+    const now = rfRef.current.getViewport()
+    const next = viewWith(node.position, now, box)
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (next !== now) rfRef.current.setViewport(next, { duration: calm ? 0 : 300 })
+  }
+  useEffect(() => { reveal(selectedNodeId) }, [selectedNodeId])
+  const onFocus = (e) => {
+    const el = e.target.closest('.react-flow__node')
+    if (el?.matches(':focus-visible')) reveal(el.dataset.id)
+  }
+  // The browser scrolls to a focused node by itself, which would push the whole canvas out of its frame.
+  const onScroll = (e) => e.target.scrollTo(0, 0)
+
   // React Flow lets nodes take the focus but does not open them, because they are not selectable there.
   const onKeyDown = (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return
@@ -289,7 +315,7 @@ export default function FlowCanvas({ nodes: flowNodes, selectedNodeId, onNodeSel
   const hasNodes = flowNodes?.length > 0
 
   return (
-    <div className="cf-canvas" ref={wrapRef} onKeyDown={onKeyDown}>
+    <div className="cf-canvas" ref={wrapRef} onKeyDown={onKeyDown} onFocus={onFocus} onScrollCapture={onScroll}>
       {view && (
       <ReactFlow
         nodes={nodes}
