@@ -122,13 +122,14 @@ export function generateNodes(ast, rawCode, fn = defaultFunction(findFunctions(a
 function describe(node, nodes) {
   const out = node.connections
   const to = (c) => `"${getNode(nodes, c.target)?.label ?? c.target}"`
-  const by = (label) => out.find((c) => c.label === label)
+  const by = (label) => out.find((c) => c.label.split(', ').includes(label))
   switch (node.type) {
     case 'entry':
       return 'Where the function starts. Every run begins here.'
     case 'condition': {
-      const t = by('true'), f = by('false')
-      return `Checks a condition. ${t ? `If true, goes to ${to(t)}.` : ''} ${f ? `Otherwise, goes to ${to(f)}.` : 'Otherwise, it moves on.'}`.trim()
+      // An answer that ends the round of a loop is labelled "repeat" instead.
+      const [yes, no] = ['true', 'false'].map((answer) => by(answer) ?? by('repeat')).map((c) => (c ? `goes to ${to(c)}` : 'the function ends'))
+      return `Checks a condition. If true, ${yes}. Otherwise, ${no}.`
     }
     case 'switch':
       return 'Compares one value with every case and follows the first that matches.'
@@ -176,7 +177,12 @@ function getNodeType(nodes, id) {
 
 function connect(nodes, fromId, toId, label) {
   const from = getNode(nodes, fromId)
-  if (!from || from.connections.some((c) => c.target === toId)) return
+  if (!from) return
+  const same = from.connections.find((c) => c.target === toId)
+  if (same) {
+    if (label && same.label && same.label !== label) same.label += `, ${label}` // an empty branch: both answers lead there
+    return
+  }
   from.connections.push({
     target: toId,
     label,

@@ -368,6 +368,25 @@ test('code that can never run is flagged once and stays connected', () => {
   expect(edgesFrom('work()')).toEqual(['-> if (xs)'])
 })
 
+test('an empty branch keeps both answers on the path they share', () => {
+  const { edgesFrom } = graph(`
+    if (xs) {
+      // later
+    }
+    after()`)
+  expect(edgesFrom('if (xs)')).toEqual(['-true, false> after()'])
+})
+
+test.each([
+  ['a next statement', 'if (xs) work()\n after()', 'If true, goes to "work()". Otherwise, goes to "after()".'],
+  ['the same statement', 'if (xs) {}\n after()', 'If true, goes to "after()". Otherwise, goes to "after()".'],
+  ['the end of the function', 'if (xs) work()', 'If true, goes to "work()". Otherwise, the function ends.'],
+  ['a loop', 'while (xs)\n if (xs) work()', 'If true, goes to "work()". Otherwise, goes to "while (xs)".'],
+])('the summary of a condition names where both answers lead: %s', (_, body, summary) => {
+  const { nodes } = graph(`\n${body}`)
+  expect(nodes.find((n) => n.type === 'condition').summary).toBe(`Checks a condition. ${summary}`)
+})
+
 test.each([
   ['a one-line if', 'if (!xs) return null', ['if (!xs)', 'return null']],
   ['an else if', 'if (xs) {\n a();\n} else if (!xs) {\n b();\n}', ['if (xs)', 'a()', 'if (!xs)', 'b()']],
